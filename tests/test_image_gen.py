@@ -103,8 +103,23 @@ class TestParseResolution(unittest.IsolatedAsyncioTestCase):
                 image_gen.parse_resolution(bad)
 
     async def test_invalid_resolution_reported_to_the_model(self):
-        result = await image_gen.generate_and_send_image(
-            mock_ctx(), 'a cat', resolution='big')
+        # Resolution is parsed by the width/height backends; the default
+        # recraft provider rejects it with a different message, so drive
+        # this path with a backend that takes resolution.
+        async def fake_generate(*args, **_):
+            return b'\x89PNG\r\n\x1a\n'
+
+        async def fake_store(user_id, data, name):
+            return '/x.png', None
+
+        with _configured(), \
+                unittest.mock.patch.object(image_gen, 'generate_image',
+                                           fake_generate), \
+                unittest.mock.patch.object(image_gen.manager, 'store_file',
+                                           fake_store):
+            result = await image_gen.generate_and_send_image(
+                mock_ctx(), 'a cat', resolution='big',
+                provider=image_gen.PROVIDER_NVIDIA_FLUX3)
         assert isinstance(result, str)
         self.assertIn("Invalid resolution 'big'", result)
         self.assertNotIn('a cat', result)  # generation never starts
