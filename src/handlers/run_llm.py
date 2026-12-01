@@ -142,25 +142,22 @@ async def _drain_inbox(conversation: Conversation,
         queue_id = message.queue_id
         # dequeue() stamps the id from the queue row, so it is never None.
         assert queue_id is not None
-        if conversation.contains_inbox_message(queue_id):
-            # Already delivered (persisted) in an earlier save: drop the row.
-            await inbox.acknowledge(message)
-            continue
-        user_message = conversation.add_inbox_message(
-            queue_id, message.format())
-        if chat is not None and chat.settings.show_tool_output:
-            # Post the receipt BEFORE persisting so the Telegram ids are
-            # in the payload we are about to write.
-            summary = _receipt_summary(message)
-            body = message.result or f"({message.state})"
-            await atomic_call(
-                lambda: chat.messaging.send_collapsible(summary, body),
-                user_message.add_telegram_message_id,
-            )
-        if on_change is not None:
-            await on_change(conversation)
+        if not conversation.contains_inbox_message(queue_id):
+            user_message = conversation.add_inbox_message(
+                queue_id, message.format())
+            if chat is not None and chat.settings.show_tool_output:
+                # Post the receipt BEFORE persisting so the Telegram ids are
+                # in the payload we are about to write.
+                summary = _receipt_summary(message)
+                body = message.result or f"({message.state})"
+                await atomic_call(
+                    lambda: chat.messaging.send_collapsible(summary, body),
+                    user_message.add_telegram_message_id,
+                )
+            if on_change is not None:
+                await on_change(conversation)
+            drained += 1
         await inbox.acknowledge(message)
-        drained += 1
     return drained
 
 
