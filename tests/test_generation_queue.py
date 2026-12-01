@@ -396,7 +396,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         conversation = ctx.conversation
         inbox = get_main_inbox(ctx)
         inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='the report'))
         # The drain (what run_llm does at the top of every iteration)...
         await run_llm_mod._drain_inbox(conversation, inbox)
@@ -418,7 +418,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                        settings=SETTINGS)
         inbox = get_main_inbox(ctx)
         inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
         # /stop lands before the run even starts: the task is cancelled
@@ -452,7 +452,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                        settings=SETTINGS)
         inbox = get_main_inbox(ctx)
         inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
         async def cancelled_create(**kwargs):
