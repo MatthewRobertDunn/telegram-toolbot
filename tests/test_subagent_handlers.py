@@ -16,7 +16,12 @@ from tools.subagent import SubagentRecord, SubagentStatus
 
 
 def _ctx():
-    return mock_ctx(conversation=Conversation())
+    ctx = mock_ctx(conversation=Conversation())
+    # The command middleware runs init_conversation, which restores the
+    # thread's records from sqlite on first touch. These tests install
+    # their records directly, so mark the thread as already restored.
+    ctx.thread_data.subagents_restored = True
+    return ctx
 
 
 class TestSubagentListCommand(unittest.IsolatedAsyncioTestCase):
@@ -45,6 +50,18 @@ class TestSubagentListCommand(unittest.IsolatedAsyncioTestCase):
         self.assertIn('abc123', text)
         self.assertIn('Research task', text)
         self.assertIn('running', text)
+
+    async def test_lists_idle_subagent_without_duration(self):
+        ctx = _ctx()
+        ctx.thread_data.subagents = {
+            'abc123': SubagentRecord(
+                id='abc123', description='Research task',
+                status=SubagentStatus.IDLE, parent=ctx),
+        }
+        send = await self._run(ctx)
+        text = send.call_args.args[0]
+        self.assertIn('[idle]', text)
+        self.assertNotIn('running', text)
 
 
 if __name__ == '__main__':

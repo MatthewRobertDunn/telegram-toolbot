@@ -6,19 +6,22 @@ import sys
 import unittest
 import unittest.mock
 from types import SimpleNamespace
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from handlers import run_llm as run_llm_mod
 from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
-                         bump_conversation_epoch, clear_main_inbox,
-                         get_main_inbox)
+                         address, bump_conversation_epoch, clear_main_inbox,
+                         get_main_inbox, get_thread_queue)
 from chat_update_context import (AgentContext,
                                  ChatUpdateContext)
 from conversation import Conversation, ConversationMessageType
 from messaging import Messaging
 from mock_context import mock_ctx
+from persistence import conversation_store
+from persistence.message_queue import MessageQueue
 from tool_registry import PARENT, SUBAGENT, ToolSurface, all_tools, surface_for
 from tool_registration import register_tools
 from tools import subagent as subagent_mod
@@ -29,6 +32,7 @@ from tools.subagent import (
     cancel_all_subagents,
     format_duration,
     get_main_inbox,
+    restore_subagents,
     subagent_list,
     subagent_send_to_parent,
     subagent_start,
@@ -41,14 +45,76 @@ SETTINGS = SimpleNamespace(
     subagent_model='sub-m', thinking_keep=False)
 
 
-def _ctx():
+def _ctx(user_id: int = 997, thread_id: int | None = None):
     # A bot stub just for the typing indicator every queued item sends;
     # anything that really posts has to be stubbed by the test that cares
-    # about it.
-    ctx = mock_ctx(settings=SETTINGS, conversation=[],
+    # about it. A private user id keeps subagent rows out of other test
+    # modules' way (the suite shares one isolated database). The queue is
+    # the in-memory stub below: real MessageQueue connections run in
+    # non-daemon aiosqlite threads, and tests must not leave those open.
+    ctx = mock_ctx(user_id=user_id, message_thread_id=thread_id,
+                   settings=SETTINGS, conversation=[],
                    bot=SimpleNamespace(
                        send_chat_action=unittest.mock.AsyncMock()))
+    ctx.thread_data.message_queue = _MemoryQueue()  # type: ignore[assignment]
     return ctx
+
+
+class _MemoryQueue:
+    """MessageQueue-shaped in-memory stub for the subagent tests.
+
+    Implements just the durable surface the inbox uses (send, drain,
+    acknowledge, delete_for_thread) so unit tests exercise the durable
+    code paths without opening a sqlite connection thread.
+    """
+
+    def __init__(self) -> None:
+        self._next = 0
+        self.rows: list[dict] = []
+
+    async def send(self, from_addr: str, to_addr: str, state: str,
+                   message: str) -> int:
+        self._next += 1
+        self.rows.append({'id': self._next, 'from_addr': from_addr,
+                          'to_addr': to_addr, 'state': state,
+                          'message': message, 'created_date': ''})
+        return self._next
+
+    async def drain(self, to_addr: str) -> list[dict]:
+        return [dict(row) for row in self.rows
+                if row['to_addr'] == to_addr]
+
+    async def acknowledge(self, message_id: int) -> None:
+        self.rows = [row for row in self.rows if row['id'] != message_id]
+
+    async def delete_for_thread(self, thread_id: int | None) -> int:
+        before = len(self.rows)
+        marker = f'.{thread_id}.'
+        self.rows = [row for row in self.rows
+                     if marker not in str(row['to_addr'])]
+        return before - len(self.rows)
+
+    async def close(self) -> None:
+        """No connection to release; matches MessageQueue.close."""
+
+
+def _fake_store(**overrides) -> tuple[Any, SimpleNamespace]:
+    """A stand-in conversation_store plus its patch.
+
+    Patching the module *on subagent_mod* alone keeps sqlite out of unit
+    tests without touching the real store other modules use.
+    """
+    fake = SimpleNamespace(
+        save_conversation=unittest.mock.AsyncMock(),
+        load_conversation=unittest.mock.AsyncMock(return_value=None),
+        load_subagent_rows=unittest.mock.AsyncMock(return_value=[]),
+        update_subagent_status=unittest.mock.AsyncMock(),
+        delete_thread_subagents=unittest.mock.AsyncMock(return_value=0),
+    )
+    for name, value in overrides.items():
+        setattr(fake, name, value)
+    return unittest.mock.patch.object(subagent_mod, 'conversation_store',
+                                      fake), fake
 
 
 def _chunk(content=None):
@@ -75,7 +141,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx()
         inbox = SubagentInbox()
         inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='done stuff'))
         captured = {}
         with unittest.mock.patch.object(
@@ -159,8 +225,9 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_llm_gets_an_isolated_silent_context(self):
         parent = _ctx()
+        conversation = Conversation()
         record = SubagentRecord(id='sub1', description='Job',
-                                conversation=Conversation(), parent=parent)
+                                parent=parent, conversation=conversation)
         captured: dict = {}
 
         async def fake_run_llm(ctx, **kwargs):
@@ -168,27 +235,87 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
             captured['kwargs'] = kwargs
             return 'done'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm',
                                         fake_run_llm), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()):
+                                       unittest.mock.AsyncMock()), \
+            store_patch:
             await subagent_mod._run_subagent(parent, record, model='sub-m')
 
         sub_ctx = captured['ctx']
         self.assertIsInstance(sub_ctx, AgentContext)
         self.assertNotIsInstance(sub_ctx, ChatUpdateContext)
         self.assertFalse(hasattr(sub_ctx, 'messaging'))
-        self.assertIs(sub_ctx.conversation, record.conversation)
+        self.assertIs(sub_ctx.conversation, conversation)
         self.assertIsNot(sub_ctx.user_data, parent.user_data)
         self.assertEqual(captured['kwargs']['model'], 'sub-m')
-        self.assertEqual(record.status, SubagentStatus.FINISHED)
+        self.assertEqual(record.status, SubagentStatus.IDLE)
         self.assertEqual(record.result, 'done')
+        # The run is over: sqlite keeps the history, the record drops it.
+        self.assertIsNone(record.conversation)
+        store.save_conversation.assert_awaited_once()
+        self.assertEqual(store.save_conversation.call_args.kwargs['status'],
+                         'idle')
+
+    async def test_completion_persists_and_notifies_idle(self):
+        parent = _ctx()
+        record = SubagentRecord(id='sub1', description='Job',
+                                parent=parent, conversation=Conversation())
+        store_patch, store = _fake_store()
+        with unittest.mock.patch.object(subagent_mod, 'run_llm',
+                                        unittest.mock.AsyncMock(
+                                            return_value='done')), \
+            unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()) as notify, \
+            store_patch:
+            await subagent_mod._run_subagent(parent, record, model='m')
+
+        self.assertIs(record.status, SubagentStatus.IDLE)
+        store.save_conversation.assert_awaited_once()
+        self.assertEqual(store.save_conversation.call_args.kwargs['status'],
+                         'idle')
+        receipt = notify.call_args.args[1]
+        self.assertIs(receipt.state, SubagentStatus.IDLE)
+        self.assertEqual(receipt.result, 'done')
+
+    async def test_cancelled_run_marks_idle_without_payload_save(self):
+        parent = _ctx()
+        record = SubagentRecord(id='sub1', description='Job',
+                                parent=parent, conversation=Conversation())
+
+        async def hanging(*args, **kwargs):
+            await asyncio.sleep(60)
+            return 'never'
+
+        store_patch, store = _fake_store()
+        with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
+            unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()) as notify, \
+            store_patch:
+            task = asyncio.create_task(
+                subagent_mod._run_subagent(parent, record, model='m'))
+            await asyncio.sleep(0)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertIs(record.status, SubagentStatus.IDLE)
+        self.assertIsNone(record.conversation)
+        # Only the status changes: a cancelled payload may be inconsistent.
+        store.update_subagent_status.assert_awaited_once()
+        self.assertEqual(
+            store.update_subagent_status.call_args.args[3], 'idle')
+        store.save_conversation.assert_not_awaited()
+        self.assertIs(notify.call_args.args[1].state, SubagentStatus.IDLE)
 
     async def test_send_to_parent_uses_the_parent_context(self):
         parent = _ctx()
         record = SubagentRecord(id='sub1', description='Job',
                                 conversation=Conversation(), parent=parent)
-        sub_ctx = parent.new_subagent_context(record.conversation)
+        conversation = record.conversation
+        assert conversation is not None
+        sub_ctx = parent.new_subagent_context(conversation)
         token = subagent_mod._current_subagent.set(record)
         try:
             with unittest.mock.patch.object(
@@ -216,15 +343,20 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(60)
             return 'never'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
                                        unittest.mock.AsyncMock()), \
             unittest.mock.patch.object(Messaging, 'send_message',
                                        unittest.mock.AsyncMock(
-                                           return_value=[])):
+                                           return_value=[])), \
+            store_patch:
             started = await subagent_start(ctx, 'Task', 'Do it')
             sid = next(iter(ctx.thread_data.subagents))
             self.assertIn(sid, started)
+            # The initial row lands before the task exists.
+            self.assertEqual(store.save_conversation.call_args.kwargs['status'],
+                             'running')
 
             listed = await subagent_list(ctx)
             self.assertIn(sid, listed)
@@ -234,16 +366,28 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
             self.assertIs(get_main_inbox(ctx),
                           ctx.thread_data.main_inbox)
 
+            # Let the task start (it is the task's own cleanup, not the
+            # stop, that finishes the record).
+            await asyncio.sleep(0)
+
             result = await subagent_steer(ctx, sid, 'go left')
             self.assertIn('queued', result)
-            self.assertIn('go left', (await record.inbox.get()).result)
+            queued = record.inbox.dequeue()
+            assert queued is not None
+            self.assertEqual(queued.result, 'go left')
 
             self.assertIn('Error', await subagent_steer(ctx, 'nope', 'x'))
 
             stopped = await subagent_stop(ctx, sid)
             self.assertIn('Stopped', stopped)
-            self.assertEqual(record.status, SubagentStatus.STOPPED)
-            self.assertIn('already stopped',
+            # subagent_stop only cancels: the task's own cancellation
+            # handler is what finishes the record as IDLE (resumable).
+            self.assertIs(record.status, SubagentStatus.RUNNING)
+            assert record.task is not None
+            with self.assertRaises(asyncio.CancelledError):
+                await record.task
+            self.assertIs(record.status, SubagentStatus.IDLE)
+            self.assertIn('already idle',
                           await subagent_stop(ctx, sid))
             self.assertIn('Error', await subagent_stop(ctx, 'nope'))
 
@@ -284,36 +428,55 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(60)
             return 'never'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()):
+                                       unittest.mock.AsyncMock()), \
+            store_patch:
             await subagent_start(ctx, 'A', 'x')
             await subagent_start(ctx, 'B', 'y')
             self.assertEqual(len(ctx.thread_data.subagents), 2)
-            cancel_all_subagents(ctx)
+            records = list(ctx.thread_data.subagents.values())
+            task = cancel_all_subagents(ctx)
             self.assertEqual(ctx.thread_data.subagents, {})
+            if task is not None:
+                await task
+            for record in records:
+                self.assertTrue(record.notified)
+                if record.task is not None:
+                    try:
+                        await record.task
+                    except asyncio.CancelledError:
+                        pass
+        # The persisted rows are deleted so a later restore cannot revive
+        # the work /start discarded.
+        store.delete_thread_subagents.assert_awaited_once_with(ctx.user_id,
+                                                              None)
 
 
 class TestSubagentStartModel(unittest.IsolatedAsyncioTestCase):
     # subagent_start's optional model overrides the per-user subagent model
     # setting; anything blank is no override, so the setting decides.
 
-    @staticmethod
-    async def _started_model(ctx, **kwargs) -> str:
+    async def _started_model(self, ctx, **kwargs) -> str:
         captured: dict = {}
-
         async def fake_run_llm(ctx, **kw):
             captured.update(kw)
             return 'done'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm',
                                         fake_run_llm), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()):
+                                       unittest.mock.AsyncMock()), \
+            store_patch:
             await subagent_start(ctx, 'Task', 'Do it', **kwargs)
             record = next(iter(ctx.thread_data.subagents.values()))
             assert record.task is not None
             await record.task
+        # The same model is persisted for a later resume.
+        self.assertEqual(store.save_conversation.call_args.kwargs['model'],
+                         captured['model'])
         return captured['model']
 
     async def test_explicit_model_overrides_the_setting(self):
@@ -367,8 +530,9 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
     async def _patch_generation(self, run_llm_mock=None):
         from handlers import generation_queue as gq
         # The worker persists after every job; keep tests off sqlite.
-        saver = unittest.mock.patch.object(
-            gq, 'save_conversation', unittest.mock.AsyncMock())
+        saver = unittest.mock.patch(
+            'persistence.conversation_store.save_conversation',
+            unittest.mock.AsyncMock())
         run = unittest.mock.patch.object(
             gq, 'run_llm', run_llm_mock or self._draining_run_llm())
         send = unittest.mock.patch.object(
@@ -380,7 +544,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         from handlers import generation_queue as gq
         ctx = _ctx()
         get_main_inbox(ctx).put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='done stuff'))
         saver, run, send = await self._patch_generation()
         with saver, run, send:
@@ -404,7 +568,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
                 busy = asyncio.ensure_future(gq.submit_task(ctx, blocker))
                 await asyncio.sleep(0)
                 get_main_inbox(ctx).put_nowait(SubagentMessage(
-                    id='abc', state=SubagentStatus.FINISHED, description='T',
+                    id='abc', state=SubagentStatus.IDLE, description='T',
                     result='late report'))
                 wakeup = subagent_mod.ensure_parent_wakeup(ctx)
                 await asyncio.sleep(0)  # the wakeup submits its own item
@@ -425,7 +589,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         inbox = get_main_inbox(ctx)
         for i in range(5):
             inbox.put_nowait(SubagentMessage(
-                id=f's{i}', state=SubagentStatus.FINISHED, description='T',
+                id=f's{i}', state=SubagentStatus.IDLE, description='T',
                 result=f'report {i}'))
         saver, run, send = await self._patch_generation()
         with saver, run, send:
@@ -456,7 +620,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
                 inbox = get_main_inbox(ctx)
                 if scenario == 'drained':
                     inbox.put_nowait(SubagentMessage(
-                        id='abc', state=SubagentStatus.FINISHED,
+                        id='abc', state=SubagentStatus.IDLE,
                         description='T', result='report'))
                 with unittest.mock.patch.object(gq, 'submit_task',
                                                 fake_submit), \
@@ -477,7 +641,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         from handlers import generation_queue as gq
         ctx = _ctx()
         get_main_inbox(ctx).put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='old report'))
         submitted: list = []
 
@@ -497,9 +661,11 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx()
         inbox = get_main_inbox(ctx)
         inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='report'))
-        cancel_all_subagents(ctx)
+        purge = cancel_all_subagents(ctx)
+        if purge is not None:
+            await purge
         # Stale mail is dropped, so any wakeup already queued no-ops on
         # the empty inbox instead of replying into a reset conversation.
         # clear_main_inbox drops the queue rather than draining it, so
@@ -509,11 +675,10 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(get_main_inbox(ctx), inbox)
         self.assertTrue(get_main_inbox(ctx).empty())
 
-    async def test_late_steer_to_finished_subagent_is_dropped(self):
+    async def test_late_steer_to_failed_subagent_is_dropped(self):
         ctx = _ctx()
-        record = SubagentRecord(id='abc', description='Job',
-                                conversation=Conversation(), parent=ctx)
-        record.finish(SubagentStatus.FINISHED)
+        record = SubagentRecord(id='abc', description='Job', parent=ctx)
+        record.finish(SubagentStatus.FAILED)
         ctx.thread_data.subagents['abc'] = record
         with unittest.mock.patch.object(
                 subagent_mod, 'ensure_parent_wakeup') as wake:
@@ -537,7 +702,7 @@ class TestInboxCutoff(unittest.IsolatedAsyncioTestCase):
             calls.append(kwargs)
             if len(calls) == 1:
                 inbox.put_nowait(SubagentMessage(
-                    id='xyz', state=SubagentStatus.FINISHED, description='T',
+                    id='xyz', state=SubagentStatus.IDLE, description='T',
                     result='done stuff'))
 
             async def stream():
@@ -565,37 +730,55 @@ class TestSubagentLimits(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(60)
             return 'never'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()):
+                                       unittest.mock.AsyncMock()), \
+            store_patch:
             for _ in range(MAX_SUBAGENTS):
                 await subagent_start(ctx, 'T', 'x')
             denied = await subagent_start(ctx, 'T', 'one too many')
             self.assertIn('too many', denied)
             self.assertEqual(
                 len(ctx.thread_data.subagents), MAX_SUBAGENTS)
-            cancel_all_subagents(ctx)
+            records = list(ctx.thread_data.subagents.values())
+            purge = cancel_all_subagents(ctx)
+            if purge is not None:
+                await purge
+            for record in records:
+                if record.task is not None:
+                    try:
+                        await record.task
+                    except asyncio.CancelledError:
+                        pass
 
     async def test_finished_records_pruned(self):
-        from tools.subagent import SubagentRecord
-        from conversation import Conversation
         ctx = _ctx()
         subs = subagent_mod.get_subagents(ctx)
         for i in range(MAX_RECORDS):
             subs[f'old{i}'] = SubagentRecord(
                 id=f'old{i}', description='old',
-                conversation=Conversation(),
-                status=SubagentStatus.FINISHED, parent=ctx)
+                status=SubagentStatus.IDLE, parent=ctx)
 
         async def hanging(*args, **kwargs):
             await asyncio.sleep(60)
             return 'never'
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()):
+                                       unittest.mock.AsyncMock()), \
+            store_patch:
             await subagent_start(ctx, 'New', 'x')
-            cancel_all_subagents(ctx)
+            purge = cancel_all_subagents(ctx)
+            if purge is not None:
+                await purge
+            for record in subs.values():
+                if record.task is not None:
+                    try:
+                        await record.task
+                    except asyncio.CancelledError:
+                        pass
         self.assertEqual(len(subs), MAX_RECORDS)
         self.assertNotIn('old0', subs)
 
@@ -605,18 +788,25 @@ class TestSubagentLimits(unittest.IsolatedAsyncioTestCase):
         async def boom(*args, **kwargs):
             raise RuntimeError('kaboom')
 
+        store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm', boom), \
             unittest.mock.patch.object(subagent_mod, '_notify_parent',
                                        unittest.mock.AsyncMock()) as notify, \
             unittest.mock.patch.object(Messaging, 'send_message',
                                        unittest.mock.AsyncMock(
-                                           return_value=[])) as send:
+                                           return_value=[])) as send, \
+            store_patch:
             await subagent_start(ctx, 'Label', 'Task')
             record = next(iter(ctx.thread_data.subagents.values()))
             assert record.task is not None
             await record.task
         self.assertEqual(record.status, 'failed')
         self.assertTrue(record.notified)
+        # The failure is persisted, and the in-memory history dropped.
+        store.update_subagent_status.assert_awaited_once()
+        self.assertEqual(
+            store.update_subagent_status.call_args.args[3], 'failed')
+        self.assertIsNone(record.conversation)
         # Single path: nothing goes straight to Telegram; the inbox
         # receipt (carrying the detail) is the only user-visible signal.
         send.assert_not_awaited()
@@ -645,20 +835,33 @@ class TestSubagentListDurations(unittest.IsolatedAsyncioTestCase):
         self.assertIn('abc123', text)
         self.assertIn('running 1m23s', text)
 
-    async def test_finished_shows_total(self):
+    async def test_idle_shows_no_duration(self):
         import time
-        from conversation import Conversation
         ctx = _ctx()
         rec = SubagentRecord(
-            id='abc123', description='Research',
-            conversation=Conversation(), parent=ctx,
+            id='abc123', description='Research', parent=ctx,
             started_at=time.monotonic() - 125)
-        rec.finish(SubagentStatus.FINISHED)
+        rec.finish(SubagentStatus.IDLE)
         # Pin the end so the assertion is deterministic.
         rec.ended_at = rec.started_at + 125
         ctx.thread_data.subagents = {'abc123': rec}
         text = await subagent_list(ctx)
-        self.assertIn('ran 2m05s', text)
+        self.assertIn('[idle]', text)
+        self.assertNotIn('2m05s', text)
+        self.assertNotIn('running', text)
+
+    async def test_failed_shows_no_duration(self):
+        import time
+        ctx = _ctx()
+        rec = SubagentRecord(
+            id='dead01', description='Research', parent=ctx,
+            started_at=time.monotonic() - 125)
+        rec.finish(SubagentStatus.FAILED)
+        rec.ended_at = rec.started_at + 125
+        ctx.thread_data.subagents = {'dead01': rec}
+        text = await subagent_list(ctx)
+        self.assertIn('[failed]', text)
+        self.assertNotIn('2m05s', text)
 
 
 class TestAnnounceTools(unittest.IsolatedAsyncioTestCase):
@@ -738,7 +941,7 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _report(result='report'):
-        return SubagentMessage(id='abc', state=SubagentStatus.FINISHED,
+        return SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                description='Job', result=result)
 
     async def test_receipt_posted_and_linked(self):
@@ -748,7 +951,7 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         send.assert_awaited_once()
         summary, body = send.call_args.args[0], send.call_args.args[1]
         # Collapsible receipt: summary names sender + state, body is full.
-        self.assertIn('Subagent **abc** *Job* — finished', summary)
+        self.assertIn('Subagent **abc** *Job* — idle', summary)
         self.assertEqual(body, 'report')
         # Its Telegram id is linked to the injected turn, so /undo
         # deletes the post along with the turn.
@@ -772,12 +975,12 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
 
     async def test_receipt_empty_body_falls_back_to_state(self):
         drained, conversation, send = await self._drain(
-            SubagentMessage(id='abc', state=SubagentStatus.STOPPED,
+            SubagentMessage(id='abc', state=SubagentStatus.FAILED,
                             description='Job'), True)
         self.assertEqual(drained, 1)
         summary, body = send.call_args.args[0], send.call_args.args[1]
-        self.assertIn('stopped', summary)
-        self.assertEqual(body, '(stopped)')
+        self.assertIn('failed', summary)
+        self.assertEqual(body, '(failed)')
 
     async def test_receipt_parent_note_summary(self):
         drained, conversation, send = await self._drain(
@@ -832,7 +1035,7 @@ class TestAgentMessageUndo(unittest.IsolatedAsyncioTestCase):
             ])
         from agent_inbox import SubagentMessage
         ctx.conversation.add_user(
-            SubagentMessage(id='abc', state=SubagentStatus.FINISHED,
+            SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                             description='Job', result='report').format(),
             message_type=ConversationMessageType.AGENT_MESSAGE)
         ctx.conversation.add_assistant('noted')
@@ -841,6 +1044,260 @@ class TestAgentMessageUndo(unittest.IsolatedAsyncioTestCase):
         roles = [(m.get('role'), m.get('content'))
                  for m in ctx.conversation.messages]
         self.assertEqual(roles, [])
+
+
+class TestSteerResume(unittest.IsolatedAsyncioTestCase):
+    # Steering an idle record resumes it; the conversation is reloaded
+    # from sqlite when the record no longer holds it.
+
+    async def test_steer_idle_reloads_and_resumes(self):
+        ctx = _ctx(user_id=971)
+        record = SubagentRecord(id='abc', description='Job', parent=ctx,
+                                model='m1', status=SubagentStatus.IDLE)
+        record.started_at = 0.0
+        record.ended_at = 5.0
+        record.notified = True
+        ctx.thread_data.subagents = {'abc': record}
+        reloaded = Conversation([{'role': 'user', 'content': 'go'}])
+        ran: dict = {}
+
+        async def fake_run(parent, rec, model):
+            ran['model'] = model
+            ran['conversation'] = rec.conversation
+
+        store_patch, store = _fake_store(
+            load_conversation=unittest.mock.AsyncMock(return_value=reloaded))
+        with store_patch, unittest.mock.patch.object(
+                subagent_mod, '_run_subagent', fake_run):
+            result = await subagent_steer(ctx, 'abc', 'continue please')
+            self.assertIn('queued', result)
+            self.assertIs(record.status, SubagentStatus.RUNNING)
+            self.assertIs(record.conversation, reloaded)
+            self.assertGreater(record.started_at, 0.0)
+            self.assertIsNone(record.ended_at)
+            self.assertFalse(record.notified)
+            assert record.task is not None
+            await record.task
+        store.load_conversation.assert_awaited_once_with(ctx.user_id, None,
+                                                         'abc')
+        self.assertEqual(ran['model'], 'm1')
+        self.assertIs(ran['conversation'], reloaded)
+        queued = record.inbox.dequeue()
+        assert queued is not None
+        self.assertIs(queued.state, SubagentStatus.STEER)
+        self.assertEqual(queued.result, 'continue please')
+
+    async def test_steer_idle_keeps_an_in_memory_conversation(self):
+        ctx = _ctx(user_id=972)
+        conversation = Conversation([{'role': 'user', 'content': 'go'}])
+        record = SubagentRecord(id='abc', description='Job', parent=ctx,
+                                conversation=conversation,
+                                status=SubagentStatus.IDLE)
+        ctx.thread_data.subagents = {'abc': record}
+        store_patch, store = _fake_store()
+
+        async def fake_run(parent, rec, model):
+            return None
+
+        with store_patch, unittest.mock.patch.object(
+                subagent_mod, '_run_subagent', fake_run):
+            await subagent_steer(ctx, 'abc', 'more')
+            store.load_conversation.assert_not_awaited()
+            assert record.task is not None
+            await record.task
+        self.assertIs(record.conversation, conversation)
+
+    async def test_steer_idle_without_saved_conversation_errors(self):
+        ctx = _ctx(user_id=973)
+        record = SubagentRecord(id='abc', description='Job', parent=ctx,
+                                status=SubagentStatus.IDLE)
+        ctx.thread_data.subagents = {'abc': record}
+        store_patch, store = _fake_store()
+        with store_patch, unittest.mock.patch.object(
+                subagent_mod, '_run_subagent',
+                unittest.mock.AsyncMock()) as run:
+            result = await subagent_steer(ctx, 'abc', 'hello?')
+            run.assert_not_called()
+        self.assertIn('Error', result)
+        self.assertIs(record.status, SubagentStatus.IDLE)
+        self.assertIsNone(record.task)
+        self.assertTrue(record.inbox.empty())
+
+
+class TestDurableInbox(unittest.IsolatedAsyncioTestCase):
+    # Durable inboxes persist every send and replay pending mail on
+    # recover; memory-only inboxes keep the same shapes without sqlite.
+
+    async def test_send_persists_and_recover_reloads(self):
+        addr = address(995, 7, 'abc')
+        async with MessageQueue() as queue:
+            inbox = SubagentInbox(queue, addr)
+            self.assertTrue(inbox.durable)
+            message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                      description='T', result='done')
+            await inbox.send(message)
+            assert message.queue_id is not None
+            self.assertGreater(message.queue_id, 0)
+
+            other = SubagentInbox(queue, addr)
+            await other.recover()
+            recovered = other.dequeue()
+            assert recovered is not None
+            self.assertEqual(recovered.id, 'abc')
+            self.assertIs(recovered.state, SubagentStatus.IDLE)
+            self.assertEqual(recovered.result, 'done')
+            self.assertEqual(recovered.queue_id, message.queue_id)
+
+            # Acknowledging deletes the row, so nothing is replayed twice.
+            await other.acknowledge(recovered)
+            third = SubagentInbox(queue, addr)
+            await third.recover()
+            self.assertTrue(third.empty())
+
+    async def test_memory_only_send_uses_local_ids(self):
+        inbox = SubagentInbox()
+        self.assertFalse(inbox.durable)
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE)
+        await inbox.send(message)
+        assert message.queue_id is not None
+        self.assertLess(message.queue_id, 0)
+        self.assertEqual(inbox.dequeue(), message)
+        await inbox.acknowledge(message)  # nothing durable: a no-op
+        await inbox.recover()  # memory-only: a no-op
+        self.assertTrue(inbox.empty())
+
+    async def test_dequeue_is_none_when_empty(self):
+        self.assertIsNone(SubagentInbox().dequeue())
+
+    async def test_send_rejects_unstructured_messages(self):
+        with self.assertRaises(TypeError):
+            await SubagentInbox().send('nope')  # type: ignore[arg-type]
+
+    def test_address_format(self):
+        self.assertEqual(address(1, 2, 'abc'), '1.2.abc')
+        self.assertEqual(address(1, None, '0'), '1.None.0')
+
+
+class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
+    # restore_subagents rebuilds a thread's records from sqlite and
+    # resumes the runs that were still going.
+
+    async def asyncSetUp(self):
+        self.user_id = 980
+
+    async def asyncTearDown(self):
+        await conversation_store.delete_thread_subagents(self.user_id, None)
+
+    async def test_rebuilds_records_and_resumes_running(self):
+        await conversation_store.save_conversation(
+            self.user_id, None, 'run1',
+            Conversation([{'role': 'user', 'content': 'go'}]),
+            status='running', description='Run one', model='m1')
+        await conversation_store.save_conversation(
+            self.user_id, None, 'idle1', Conversation(), status='idle',
+            description='Idle one', model='m2')
+        ctx = _ctx(user_id=self.user_id)
+        started: dict = {}
+
+        async def fake_run(parent, record, model):
+            started['record'] = record
+            started['model'] = model
+
+        with unittest.mock.patch.object(subagent_mod, '_run_subagent',
+                                        fake_run):
+            await restore_subagents(ctx)
+
+        subs = ctx.thread_data.subagents
+        self.assertEqual(set(subs), {'run1', 'idle1'})
+        running = subs['run1']
+        idle = subs['idle1']
+        self.assertIs(running.status, SubagentStatus.RUNNING)
+        self.assertEqual(running.description, 'Run one')
+        self.assertEqual(running.model, 'm1')
+        self.assertIsNotNone(running.conversation)
+        running_conversation = running.conversation
+        assert running_conversation is not None
+        self.assertEqual(running_conversation.messages[-1]['content'], 'go')
+        self.assertTrue(running.inbox.durable)
+        self.assertIs(idle.status, SubagentStatus.IDLE)
+        self.assertIsNone(idle.conversation)
+        self.assertEqual(idle.model, 'm2')
+        assert running.task is not None
+        await running.task
+        self.assertIs(started['record'], running)
+        self.assertEqual(started['model'], 'm1')
+
+    async def test_recovers_queued_mail(self):
+        await conversation_store.save_conversation(
+            self.user_id, None, 'idle1', Conversation(), status='idle',
+            description='Idle one')
+        ctx = _ctx(user_id=self.user_id)
+        queue = get_thread_queue(ctx)
+        await queue.send('idle1', address(self.user_id, None, 'idle1'),
+                         'idle', 'queued note')
+        await queue.send('parent', address(self.user_id, None, '0'),
+                         'idle', 'main note')
+        await restore_subagents(ctx)
+
+        note = ctx.thread_data.subagents['idle1'].inbox.dequeue()
+        assert note is not None
+        self.assertEqual(note.id, 'idle1')
+        self.assertIs(note.state, SubagentStatus.IDLE)
+        self.assertEqual(note.result, 'queued note')
+        assert note.queue_id is not None
+        self.assertGreater(note.queue_id, 0)
+        main = get_main_inbox(ctx).dequeue()
+        assert main is not None
+        self.assertEqual(main.result, 'main note')
+
+    async def test_restore_runs_once(self):
+        ctx = _ctx(user_id=self.user_id)
+        store_patch, store = _fake_store()
+        with store_patch:
+            await restore_subagents(ctx)
+            await restore_subagents(ctx)
+        self.assertTrue(ctx.thread_data.subagents_restored)
+        store.load_subagent_rows.assert_awaited_once()
+
+    async def test_failed_restore_resets_the_guard(self):
+        ctx = _ctx(user_id=self.user_id)
+        store_patch, store = _fake_store(load_subagent_rows=(
+            unittest.mock.AsyncMock(side_effect=RuntimeError('db down'))))
+        with store_patch:
+            with self.assertRaises(RuntimeError):
+                await restore_subagents(ctx)
+        self.assertFalse(ctx.thread_data.subagents_restored)
+
+
+class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
+
+    async def test_clears_memory_and_deletes_stored_state(self):
+        ctx = _ctx(user_id=990)
+        record = SubagentRecord(id='abc', description='Job', parent=ctx)
+        task = asyncio.create_task(asyncio.sleep(60))
+        record.task = task
+        ctx.thread_data.subagents = {'abc': record}
+        inbox = get_main_inbox(ctx)
+        inbox.put_nowait(SubagentMessage(
+            id='abc', state=SubagentStatus.IDLE, description='T',
+            result='report'))
+        queue_stub = SimpleNamespace(
+            delete_for_thread=unittest.mock.AsyncMock(return_value=1))
+        store_patch, store = _fake_store()
+        with store_patch, unittest.mock.patch.object(
+                subagent_mod, 'get_thread_queue', lambda _ctx: queue_stub):
+            purge = cancel_all_subagents(ctx)
+            self.assertTrue(record.notified)
+            self.assertEqual(ctx.thread_data.subagents, {})
+            if purge is not None:
+                await purge
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertIsNot(get_main_inbox(ctx), inbox)
+        self.assertTrue(get_main_inbox(ctx).empty())
+        store.delete_thread_subagents.assert_awaited_once_with(
+            ctx.user_id, None)
+        queue_stub.delete_for_thread.assert_awaited_once_with(None)
 
 
 if __name__ == '__main__':
