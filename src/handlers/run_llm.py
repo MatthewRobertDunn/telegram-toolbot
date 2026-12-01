@@ -123,22 +123,14 @@ async def _drain_inbox(conversation: Conversation,
 
     Called at the top of every agent loop iteration - the only injection
     point, so an injected message can never split an assistant tool_calls
-    message from its tool results. Returns the number drained. Display text
-    is built here from the structured fields. With ``chat`` (the parent
-    loop only) and show_tool_output on, each message is also posted as a
-    collapsible receipt whose ids are linked to the injected turn, so
-    /undo deletes the post with the turn. Subagent loops pass no chat and
-    stay silent.
+    message from its tool results. Returns the number drained. With ``chat``
+    (the parent loop only) and show_tool_output on, each message is also
+    posted as a collapsible receipt linked to the injected turn.
 
-    Drain-commit-ack ordering: the queue is sqlite, so ``dequeue`` only
-    peeks the oldest row; the message is consumed when ``acknowledge``
-    deletes it after the turn has been appended and persisted. A crash
-    between those steps redelivers the message, and
-    ``contains_inbox_message`` makes the redelivery a no-op instead of a
-    duplicate turn. ``on_change`` persists the conversation (so the turn,
-    including any receipt ids, is on disk *before* the queue row is
-    deleted), and only then ``acknowledge`` removes the row. If the hook
-    raises, the row survives for the next drain.
+    Ordering invariant: ``on_change`` persists the conversation *before*
+    ``acknowledge`` deletes the queue row, so a crash redelivers the message
+    rather than losing it; ``contains_inbox_message`` makes that redelivery
+    a no-op instead of a duplicate turn. If the hook raises, the row survives.
     """
     if inbox is None:
         return 0
@@ -166,7 +158,7 @@ async def _drain_inbox(conversation: Conversation,
                 user_message.add_telegram_message_id,
             )
         if on_change is not None:
-            await on_change(conversation)   # persist BEFORE acknowledging
+            await on_change(conversation)
         await inbox.acknowledge(message)
         drained += 1
     return drained
