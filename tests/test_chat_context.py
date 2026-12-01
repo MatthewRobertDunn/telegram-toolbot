@@ -20,7 +20,6 @@ from chat_update_context import (AgentContext,
                                  ThreadData,
                                  create_chat_update_context)
 from conversation import Conversation
-from fake_message_queue import FakeMessageQueue
 from mock_context import mock_ctx
 
 SETTINGS = SimpleNamespace(
@@ -31,7 +30,7 @@ SETTINGS = SimpleNamespace(
 def _parent() -> ChatUpdateContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
-    ctx.thread_data.main_inbox = SubagentInbox(FakeMessageQueue(), '1.None.0')
+    ctx.thread_data.main_inbox = SubagentInbox('1.None.0')
     ctx.thread_data.conversation_epoch = 3
     return ctx
 
@@ -121,7 +120,6 @@ class TestThreadKeyedStorage(unittest.TestCase):
         # on first init, and the queue is created on first use.
         thread = ThreadData()
         self.assertFalse(thread.subagents_restored)
-        self.assertIsNone(thread.message_queue)
 
     def test_same_thread_returns_shared_state(self):
         store: dict = {}

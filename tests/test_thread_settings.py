@@ -149,11 +149,6 @@ class InitConversationThreadTest(_TempDbTest):
         self.assertEqual(record.model, 'm1')
         self.assertIsNone(record.conversation)
         await conversation_store.delete_thread_subagents(1, 2)
-        # Close the thread's queue: an open aiosqlite connection keeps a
-        # non-daemon thread alive past the test run.
-        if ctx.thread_data.message_queue is not None:
-            await ctx.thread_data.message_queue.close()
-            ctx.thread_data.message_queue = None
 
 
 class SettingsDecoratorTest(_TempDbTest):

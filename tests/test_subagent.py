@@ -14,16 +14,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from handlers import run_llm as run_llm_mod
 from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
-                         address, bump_conversation_epoch, clear_main_inbox,
-                         get_main_inbox, get_thread_queue)
+                          address, bump_conversation_epoch, clear_main_inbox,
+                          get_main_inbox)
 from chat_update_context import (AgentContext,
                                  ChatUpdateContext)
 from conversation import Conversation, ConversationMessageType
-from fake_message_queue import FakeMessageQueue
 from messaging import Messaging
 from mock_context import mock_ctx
 from persistence import conversation_store
-from persistence.message_queue import MessageQueue
 from tool_registry import PARENT, SUBAGENT, ToolSurface, all_tools, surface_for
 from tool_registration import register_tools
 from tools import subagent as subagent_mod
@@ -51,24 +49,22 @@ def _ctx(user_id: int = 997, thread_id: int | None = None):
     # A bot stub just for the typing indicator every queued item sends;
     # anything that really posts has to be stubbed by the test that cares
     # about it. A private user id keeps subagent rows out of other test
-    # modules' way (the suite shares one isolated database). The queue is
-    # the in-memory fake: real MessageQueue connections run in non-daemon
-    # aiosqlite threads, and tests must not leave those open.
+    # modules' way (the suite shares one isolated database). The inbox is
+    # the real durable queue: each operation opens and closes its own
+    # connection, so nothing is held between tests.
     ctx = mock_ctx(user_id=user_id, message_thread_id=thread_id,
                    settings=SETTINGS, conversation=[],
                    bot=SimpleNamespace(
                        send_chat_action=unittest.mock.AsyncMock()))
-    ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
     return ctx
 
 
 def _record(ctx, sid: str = 'sub1', *, description: str = 'Job',
             **kwargs) -> SubagentRecord:
-    """A record with an inbox wired to the context's fake queue."""
+    """A record with an inbox wired to the context's user/thread."""
     return SubagentRecord(
         id=sid, description=description, parent=ctx,
         inbox=SubagentInbox(
-            get_thread_queue(ctx),
             address(ctx.user_id, ctx.message_thread_id, sid)),
         **kwargs)
 
@@ -115,7 +111,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
     async def test_inbox_messages_land_in_conversation(self):
         ctx = _ctx()
-        inbox = SubagentInbox(get_thread_queue(ctx), address(997, None, '0'))
+        inbox = SubagentInbox(address(997, None, '0'))
         await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='done stuff'))
@@ -801,8 +797,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx()
         record = SubagentRecord(
             id='abc', description='Job', parent=ctx,
-            inbox=SubagentInbox(
-                get_thread_queue(ctx), address(ctx.user_id, None, 'abc')))
+            inbox=SubagentInbox(address(ctx.user_id, None, 'abc')))
         record.finish(SubagentStatus.FAILED)
         ctx.thread_data.subagents['abc'] = record
         with unittest.mock.patch.object(
@@ -846,6 +841,9 @@ class TestInboxCutoff(unittest.IsolatedAsyncioTestCase):
         pending = await inbox.dequeue()
         assert pending is not None
         self.assertEqual(pending.result, 'done stuff')
+        # The row is consumed here so it does not leak into the next
+        # test's drain over the same main-inbox address.
+        await inbox.acknowledge(pending)
 
 
 class TestSubagentLimits(unittest.IsolatedAsyncioTestCase):
@@ -1058,7 +1056,7 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
             show_tool_output=show_tool_output, model='m',
             temperature=1.0, top_p=0.95)
         conversation = Conversation()
-        inbox = SubagentInbox(get_thread_queue(ctx), address(997, None, '0'))
+        inbox = SubagentInbox(address(997, None, '0'))
         await inbox.send(message)
         send = unittest.mock.AsyncMock(return_value=[9])
         ctx.messaging.send_collapsible = send
@@ -1177,7 +1175,6 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
         record = SubagentRecord(id='abc', description='Job', parent=ctx,
                                 model='m1', status=SubagentStatus.IDLE,
                                 inbox=SubagentInbox(
-                                    get_thread_queue(ctx),
                                     address(ctx.user_id, None, 'abc')))
         record.started_at = 0.0
         record.ended_at = 5.0
@@ -1220,7 +1217,6 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
                                 conversation=conversation,
                                 status=SubagentStatus.IDLE,
                                 inbox=SubagentInbox(
-                                    get_thread_queue(ctx),
                                     address(ctx.user_id, None, 'abc')))
         ctx.thread_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
@@ -1241,7 +1237,6 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
         record = SubagentRecord(id='abc', description='Job', parent=ctx,
                                 status=SubagentStatus.IDLE,
                                 inbox=SubagentInbox(
-                                    get_thread_queue(ctx),
                                     address(ctx.user_id, None, 'abc')))
         ctx.thread_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
@@ -1264,16 +1259,15 @@ class TestInboxOverQueue(unittest.IsolatedAsyncioTestCase):
 
     async def test_send_and_dequeue_round_trip(self):
         addr = address(995, 7, 'abc')
-        queue = FakeMessageQueue()
-        inbox = SubagentInbox(queue, addr)
+        inbox = SubagentInbox(addr)
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='done')
         await inbox.send(message)
         assert message.queue_id is not None
         self.assertGreater(message.queue_id, 0)
 
-        # A second wrapper over the same queue sees the queued row.
-        other = SubagentInbox(queue, addr)
+        # A second wrapper over the same address sees the queued row.
+        other = SubagentInbox(addr)
         self.assertFalse(await other.empty())
         recovered = await other.dequeue()
         assert recovered is not None
@@ -1285,7 +1279,7 @@ class TestInboxOverQueue(unittest.IsolatedAsyncioTestCase):
 
         # Acknowledging deletes the row, so nothing is replayed twice.
         await other.acknowledge(recovered)
-        third = SubagentInbox(queue, addr)
+        third = SubagentInbox(addr)
         self.assertTrue(await third.empty())
         self.assertIsNone(await third.dequeue())
 
@@ -1302,18 +1296,17 @@ class TestInboxOverQueue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered.queue_id, 42)
 
     async def test_dequeue_is_none_when_peek_returns_none(self):
-        queue = unittest.mock.AsyncMock(spec=MessageQueue)
-        queue.peek.return_value = None
-        inbox = SubagentInbox(queue, 'addr')
+        # The durable queue is empty for a never-used address: dequeue
+        # peeks (does not consume) and finds nothing.
+        inbox = SubagentInbox(address(995, 7, self._testMethodName))
         self.assertIsNone(await inbox.dequeue())
         self.assertTrue(await inbox.empty())
 
     async def test_acknowledge_is_a_noop_without_a_queue_id(self):
-        queue = unittest.mock.AsyncMock(spec=MessageQueue)
-        inbox = SubagentInbox(queue, 'addr')
+        # A message that never came through the queue has no row to delete.
+        inbox = SubagentInbox(address(995, 7, self._testMethodName))
         await inbox.acknowledge(
             SubagentMessage(id='abc', state=SubagentStatus.IDLE))
-        queue.acknowledge.assert_not_awaited()
 
     def test_address_format(self):
         self.assertEqual(address(1, 2, 'abc'), '1.2.abc')
@@ -1374,11 +1367,10 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
             self.user_id, None, 'idle1', Conversation(), status='idle',
             description='Idle one')
         ctx = _ctx(user_id=self.user_id)
-        queue = get_thread_queue(ctx)
-        await SubagentInbox(queue, address(self.user_id, None, 'idle1')).send(
+        await SubagentInbox(address(self.user_id, None, 'idle1')).send(
             SubagentMessage(id='idle1', state=SubagentStatus.IDLE,
                             description='Idle one', result='queued note'))
-        await SubagentInbox(queue, address(self.user_id, None, '0')).send(
+        await SubagentInbox(address(self.user_id, None, '0')).send(
             SubagentMessage(id='parent', state=SubagentStatus.IDLE,
                             result='main note'))
         await restore_subagents(ctx)
@@ -1424,8 +1416,6 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(asyncio.sleep(60))
         record.task = task
         ctx.thread_data.subagents = {'abc': record}
-        queue = ctx.thread_data.message_queue
-        assert isinstance(queue, FakeMessageQueue)
         inbox = get_main_inbox(ctx)
         await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
@@ -1443,7 +1433,6 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
         # The purge deleted this thread's queued mail, so a fresh inbox
         # sees nothing from the reset conversation.
         self.assertTrue(await get_main_inbox(ctx).empty())
-        self.assertEqual(queue.rows, [])
         store.delete_thread_subagents.assert_awaited_once_with(
             ctx.user_id, None)
 

@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from conversation import CUSTOM, Conversation
 from agent_inbox import SubagentInbox, SubagentMessage, SubagentStatus, \
     get_main_inbox
-from fake_message_queue import FakeMessageQueue
 from handlers import generation_queue as gq
 from persistence import conversation_store
 from messaging import Messaging, _split_at_linebreak
@@ -458,7 +457,6 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
-        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         conversation = ctx.conversation
         inbox = get_main_inbox(ctx)
         await inbox.send(SubagentMessage(
@@ -482,7 +480,6 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
-        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         inbox = get_main_inbox(ctx)
         await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
@@ -517,7 +514,6 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
-        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         inbox = get_main_inbox(ctx)
         await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
