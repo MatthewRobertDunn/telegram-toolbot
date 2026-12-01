@@ -71,7 +71,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
             assert record.task is not None
             await record.task
 
-        self.assertEqual(record.status, "finished")
+        self.assertEqual(record.status, "idle")
         self.assertEqual(record.result, "final report")
         # Single path: nothing goes straight to Telegram; the parent
         # inbox receipt is the only user-visible signal.
@@ -111,7 +111,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                 await record.task
             except asyncio.CancelledError:
                 pass
-            self.assertEqual(record.status, "stopped")
+            self.assertEqual(record.status, "idle")
 
     async def test_model_precedence(self):
         cases = (

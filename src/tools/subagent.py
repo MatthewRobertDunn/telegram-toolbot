@@ -1,11 +1,23 @@
-"""Background subagents with message queues.
+"""Background subagents with durable, resumable message queues.
 
 The main assistant is agent ``0`` (the root): it owns ``ctx.conversation``
 and its lifecycle belongs to the generation queue. Every spawned subagent
-gets its own fresh ``Conversation``, its own silent
-``AgentContext`` (a copy of the mutable state, with no way to
-reach the chat), an ``asyncio.Queue`` inbox, and an ``asyncio.Task``
-running ``run_llm`` to completion in the background.
+gets its own fresh ``Conversation``, its own silent ``AgentContext`` (a
+copy of the mutable state, with no way to reach the chat), an inbox, and
+an ``asyncio.Task`` running ``run_llm`` to completion in the background.
+
+A subagent's state outlives its task:
+
+* ``running`` - a task is working on it.
+* ``idle``    - the run ended; the conversation is in sqlite and the
+  record can be resumed by steering it.
+* ``failed``  - the run raised; the record is kept for inspection only.
+
+The initial conversation and every final one are written to
+``persistence.conversation_store``, and inbox mail goes through a durable
+``SubagentInbox`` when the thread has a ``MessageQueue``. On thread init
+``restore_subagents`` rebuilds the records, reloads queued mail and
+resumes ``running`` rows, so a restart loses no work.
 
 All cross-agent delivery is queue-mediated and drained only at the top of
 an agent loop iteration, so an injected message can never split an
@@ -19,12 +31,14 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from agent_inbox import (PARENT_ID, SubagentStatus, clear_main_inbox,
-                         conversation_epoch, get_main_inbox, SubagentInbox,
-                         SubagentMessage)
+from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
+                         SubagentStatus, address, clear_main_inbox,
+                         conversation_epoch, get_main_inbox,
+                         get_thread_queue)
 from chat_update_context import AgentContext, ChatUpdateContext
 from conversation import Conversation
 from handlers.run_llm import run_llm
+from persistence import conversation_store
 from tool_registry import BOTH, PARENT, SUBAGENT, agent_tool, surface_for
 
 logger = logging.getLogger(__name__)
@@ -55,8 +69,13 @@ _current_subagent: contextvars.ContextVar["SubagentRecord | None"] = (
 class SubagentRecord:
     id: str
     description: str
-    conversation: Conversation
     parent: ChatUpdateContext
+    # None while no task holds the conversation: sqlite is the source of
+    # truth for an idle/failed/restored record.
+    conversation: Conversation | None = None
+    # The model this subagent runs with (also persisted with the row), so
+    # a resumed run uses the same model as the original one.
+    model: str | None = None
     inbox: SubagentInbox = field(default_factory=SubagentInbox)
     task: asyncio.Task | None = None
     status: SubagentStatus = SubagentStatus.RUNNING
@@ -103,19 +122,52 @@ def get_subagents(ctx: ChatUpdateContext) -> dict[str, SubagentRecord]:
     return ctx.thread_data.subagents
 
 
-def cancel_all_subagents(ctx: ChatUpdateContext) -> None:
+def cancel_all_subagents(
+        ctx: ChatUpdateContext) -> "asyncio.Task[None] | None":
     """Cancel every tracked subagent (e.g. on /start reset).
 
-    Stop notifications are suppressed (no parent is left to notify) and stale
-    inbox mail is dropped, so already-queued wakeups no-op on the empty inbox.
+    Stop notifications are suppressed (no parent is left to notify) and
+    stale inbox mail is dropped, so already-queued wakeups no-op on the
+    empty inbox. The persisted rows and queued mail are then deleted
+    best-effort, so a later thread init cannot resurrect the work this
+    reset was meant to discard.
+
+    Synchronous by design: /start calls it without an await. The cleanup
+    itself is async, so it is scheduled and returned (callers ignore the
+    return value; tests await it to observe the deletes).
     """
-    for record in ctx.thread_data.subagents.values():
+    for record in list(ctx.thread_data.subagents.values()):
         record.mark_notified()
         if record.task is not None and not record.task.done():
             record.task.cancel()
-        record.finish(SubagentStatus.STOPPED)
     ctx.thread_data.subagents = {}
     clear_main_inbox(ctx)
+    return _schedule_thread_purge(ctx)
+
+
+async def _purge_thread_state(ctx: ChatUpdateContext) -> None:
+    """Best-effort deletion of this thread's persisted subagent state."""
+    try:
+        await conversation_store.delete_thread_subagents(
+            ctx.user_id, ctx.message_thread_id)
+    except Exception:
+        logger.warning('Could not delete persisted subagents for user %d',
+                       ctx.user_id, exc_info=True)
+    try:
+        await get_thread_queue(ctx).delete_for_thread(ctx.message_thread_id)
+    except Exception:
+        logger.warning('Could not delete queued agent mail for user %d',
+                       ctx.user_id, exc_info=True)
+
+
+def _schedule_thread_purge(
+        ctx: ChatUpdateContext) -> "asyncio.Task[None] | None":
+    try:
+        return asyncio.get_running_loop().create_task(_purge_thread_state(ctx))
+    except RuntimeError:
+        logger.warning('No running loop to purge subagent state for user %d',
+                       ctx.user_id)
+        return None
 
 
 def _running_count(ctx: ChatUpdateContext) -> int:
@@ -137,12 +189,12 @@ def ensure_parent_wakeup(ctx: ChatUpdateContext) -> asyncio.Task:
 
 async def _notify_parent(ctx: ChatUpdateContext,
                          message: SubagentMessage) -> None:
-    """Queue a message for the main agent and schedule its wakeup.
+    """Deliver a message to the main agent and schedule its wakeup.
 
-    The put and the wakeup scheduling are done without an await between
-    them, so the wakeup cannot miss its own mail.
+    The delivery (including the durable write) completes before the
+    wakeup is scheduled, so the wakeup cannot miss its own mail.
     """
-    get_main_inbox(ctx).put_nowait(message)
+    await get_main_inbox(ctx).send(message)
     ensure_parent_wakeup(ctx)
 
 
@@ -173,29 +225,67 @@ async def _wakeup_parent(ctx: ChatUpdateContext, epoch: int) -> None:
         logger.error('parent wakeup failed', exc_info=True)
 
 
+async def _persist_status(parent: ChatUpdateContext, record: SubagentRecord,
+                          status: SubagentStatus) -> None:
+    """Update only a record's persisted status, best-effort."""
+    try:
+        await conversation_store.update_subagent_status(
+            parent.user_id, parent.message_thread_id, record.id, str(status))
+    except Exception:
+        logger.warning('subagent %s status update failed', record.id,
+                       exc_info=True)
+
+
 async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
                         model: str | None) -> None:
+    conversation = record.conversation
+    assert conversation is not None
+
+    async def on_change(conv: Conversation) -> None:
+        """Keep the RUNNING row current so a crash mid-run loses no rounds.
+
+        Called by run_llm after each drained inbox message (before that
+        message is acknowledged) and after every tool-call round, so the
+        persisted payload always matches the work that has already run.
+        """
+        await conversation_store.save_conversation(
+            parent.user_id, parent.message_thread_id, record.id, conv,
+            status=str(SubagentStatus.RUNNING), description=record.description,
+            model=record.model if record.model is not None else model)
+
     token = _current_subagent.set(record)
     try:
+        # Yield once before doing any work, so a stop that lands right
+        # after subagent_start is delivered inside this try block (and so
+        # the cancellation cleanup below runs even for a near-instant
+        # stop).
+        await asyncio.sleep(0)
         result = await run_llm(
-            parent.new_subagent_context(record.conversation),
+            parent.new_subagent_context(conversation),
             model=model,
-            conversation=record.conversation,
+            conversation=conversation,
             tools=surface_for(SUBAGENT),
             inbox=record.inbox,
+            on_change=on_change,
             stream_drafts=False,
             announce_tools=False,
         )
     except asyncio.CancelledError:
-        record.finish(SubagentStatus.STOPPED)
+        record.finish(SubagentStatus.IDLE)
+        record.conversation = None
+        # No payload write: a cancelled run may have left a half-written
+        # assistant/tool pair behind, and the last good payload is still
+        # in sqlite. Only the status changes, so steering can resume it.
+        await _persist_status(parent, record, SubagentStatus.IDLE)
         # A task cancelled before its first run never runs this cleanup, so
         # subagent_stop owns the stop notice; this is only a mid-run fallback.
         if record.mark_notified():
             try:
                 await _notify_parent(
                     parent,
-                    SubagentMessage(id=record.id, state=SubagentStatus.STOPPED,
-                                    description=record.description))
+                    SubagentMessage(id=record.id, state=SubagentStatus.IDLE,
+                                    description=record.description,
+                                    result=record.result or ''))
             except Exception:
                 logger.warning('subagent stop notification failed',
                                exc_info=True)
@@ -203,6 +293,8 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
     except Exception as e:
         record.finish(SubagentStatus.FAILED)
         record.result = f"Subagent error: {e}"
+        record.conversation = None
+        await _persist_status(parent, record, SubagentStatus.FAILED)
         # Log the failure whoever owns the user-visible notice: the
         # notification claim only gates the inbox receipt, never the
         # operator log.
@@ -222,13 +314,25 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
     finally:
         _current_subagent.reset(token)
 
-    record.finish(SubagentStatus.FINISHED)
+    record.finish(SubagentStatus.IDLE)
     record.result = result
+    try:
+        await conversation_store.save_conversation(
+            parent.user_id, parent.message_thread_id, record.id,
+            conversation, status=str(SubagentStatus.IDLE),
+            description=record.description,
+            model=record.model if record.model is not None else model)
+    except Exception:
+        logger.warning('subagent %s final save failed', record.id,
+                       exc_info=True)
+    # The run is over: drop the in-memory history. sqlite is now the source
+    # of truth, so a steer reloads exactly what was persisted.
+    record.conversation = None
     if record.mark_notified():
         try:
             await _notify_parent(
                 parent,
-                SubagentMessage(id=record.id, state=SubagentStatus.FINISHED,
+                SubagentMessage(id=record.id, state=SubagentStatus.IDLE,
                                 description=record.description,
                                 result=result))
         except Exception:
@@ -276,22 +380,34 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
     # A per-call model wins over the subagent model setting; a blank one is
     # no override at all (a model can pass ""), so it falls back too.
     effective_model = (model or "").strip() or ctx.settings.subagent_model
-    # Prune oldest finished records so long sessions don't accumulate
-    # full subagent histories (dicts preserve insertion order).
-    finished = [sid for sid, old in subs.items()
-                if old.status is not SubagentStatus.RUNNING]
-    while len(subs) >= MAX_RECORDS and finished:
-        del subs[finished.pop(0)]
+    # Prune oldest ended (idle/failed) records so long sessions don't
+    # accumulate full subagent histories (dicts preserve insertion order).
+    ended = [sid for sid, old in subs.items()
+             if old.status is not SubagentStatus.RUNNING]
+    while len(subs) >= MAX_RECORDS and ended:
+        del subs[ended.pop(0)]
+    conversation = Conversation([
+        {"role": "system",
+         "content": f"{SUBAGENT_SYSTEM_PROMPT}\n\nTask: {description}"},
+        {"role": "user", "content": prompt},
+    ])
     record = SubagentRecord(
         id=sid,
         description=description,
-        conversation=Conversation([
-            {"role": "system",
-             "content": f"{SUBAGENT_SYSTEM_PROMPT}\n\nTask: {description}"},
-            {"role": "user", "content": prompt},
-        ]),
         parent=ctx,
+        conversation=conversation,
+        model=effective_model,
+        inbox=SubagentInbox(
+            get_thread_queue(ctx),
+            address(ctx.user_id, ctx.message_thread_id, sid)),
     )
+    # Persist the initial row before the task exists: a crash during the
+    # first round then leaves a resumable (running) record, not a ghost the
+    # parent has already been told about.
+    await conversation_store.save_conversation(
+        ctx.user_id, ctx.message_thread_id, sid, conversation,
+        status=str(SubagentStatus.RUNNING), description=description,
+        model=effective_model)
     subs[sid] = record
     record.task = asyncio.create_task(
         _run_subagent(ctx, record, model=effective_model))
@@ -309,12 +425,10 @@ async def subagent_list(ctx: ChatUpdateContext) -> str:
     lines = []
     for sid, rec in subs.items():
         if rec.status is SubagentStatus.RUNNING:
-            age = f"running {format_duration(rec.elapsed)}"
-        elif rec.ended_at is not None:
-            age = f"ran {format_duration(rec.elapsed)}"
+            state = f"{rec.status}, running {format_duration(rec.elapsed)}"
         else:
-            age = str(rec.status)
-        lines.append(f"- {sid}: `{rec.description}` [{rec.status}, {age}]")
+            state = str(rec.status)
+        lines.append(f"- {sid}: `{rec.description}` [{state}]")
     return "Subagents:\n" + "\n".join(lines)
 
 
@@ -335,8 +449,8 @@ async def subagent_stop(ctx: ChatUpdateContext, id: str) -> str:
         return f"Subagent {id} already {record.status}."
     # Own the stop notice: a task cancelled before its first run never runs its
     # cleanup. No inbox notice, since the tool result already tells the parent
-    # loop; mark_notified keeps the fallback from doubling up.
-    record.finish(SubagentStatus.STOPPED)
+    # loop; mark_notified keeps the fallback from doubling up. The task's own
+    # cancellation handler sets IDLE, so the record stays resumable.
     record.mark_notified()
     if record.task is not None and not record.task.done():
         record.task.cancel()
@@ -350,8 +464,9 @@ async def subagent_stop(ctx: ChatUpdateContext, id: str) -> str:
 
 @agent_tool(
     description=(
-        "Message a running subagent mid-run (delivered as parent message). "
-        "Use to redirect or answer questions."),
+        "Message a running subagent mid-run, or resume an idle one "
+        "(delivered as parent message). Use to redirect, answer questions, "
+        "or continue a finished subagent's work."),
     parameters={
         "id": {
             "type": "string",
@@ -368,11 +483,31 @@ async def subagent_steer(ctx: ChatUpdateContext, id: str,
     record = subs.get(id)
     if record is None:
         return f"Error: unknown subagent {id}."
-    if record.status is not SubagentStatus.RUNNING:
+    if record.status is SubagentStatus.FAILED:
+        return f"Error: subagent {id} is failed, cannot message it."
+    resuming = record.status is SubagentStatus.IDLE
+    if resuming:
+        conversation = record.conversation
+        if conversation is None:
+            conversation = await conversation_store.load_conversation(
+                ctx.user_id, ctx.message_thread_id, record.id)
+        if conversation is None:
+            return f"Error: subagent {id} has no saved conversation."
+        record.conversation = conversation
+        record.status = SubagentStatus.RUNNING
+        record.started_at = time.monotonic()
+        record.ended_at = None
+        record.notified = False
+    elif record.status is not SubagentStatus.RUNNING:
         return f"Error: subagent {id} is {record.status}, cannot message it."
-    record.inbox.put_nowait(SubagentMessage(id=PARENT_ID,
+    # Send before starting the task: the resumed run drains its inbox at the
+    # top of the first iteration, so this message is the first thing it sees.
+    await record.inbox.send(SubagentMessage(id=PARENT_ID,
                                             state=SubagentStatus.STEER,
                                             result=message))
+    if resuming:
+        record.task = asyncio.create_task(
+            _run_subagent(ctx, record, model=record.model))
     return f"Message queued for subagent {id}."
 
 
@@ -393,9 +528,9 @@ async def subagent_send_to_parent(ctx: AgentContext,
 
     Subagents use it for progress worth surfacing before the final
     report; the state is RUNNING - the most up-to-date fact at send
-    time - so the parent can tell interim mail apart from terminal
-    reports (finished/failed/stopped). Subagent-only: the record comes
-    from the running subagent context, never from the caller.
+    time - so the parent can tell interim mail apart from end-of-run
+    reports (idle/failed). Subagent-only: the record comes from the
+    running subagent context, never from the caller.
 
     The parent context comes from the record, never from the sender's
     silent context: that copy owns no inbox and no generation queue, and
@@ -411,3 +546,65 @@ async def subagent_send_to_parent(ctx: AgentContext,
         parent, SubagentMessage(id=sender_id, state=SubagentStatus.RUNNING,
                                 description=description, result=message))
     return "Status sent to parent."
+
+
+async def restore_subagents(ctx: ChatUpdateContext) -> None:
+    """Rebuild this thread's subagent records from sqlite, once.
+
+    Called from ``middleware.init_conversation`` after the main
+    conversation is loaded. Idle/failed records come back without their
+    payload; running rows reload their conversation and are resumed, so a
+    process restart continues the work instead of losing it. Queued mail
+    is reloaded for the main inbox and for every record.
+    """
+    if ctx.thread_data.subagents_restored:
+        return
+    ctx.thread_data.subagents_restored = True
+    try:
+        rows = await conversation_store.load_subagent_rows(
+            ctx.user_id, ctx.message_thread_id, MAX_RECORDS)
+        subs: dict[str, SubagentRecord] = {}
+        for row in rows:
+            sid = str(row['subagent_id'])
+            try:
+                status = SubagentStatus(str(row['status']))
+            except ValueError:
+                status = SubagentStatus.IDLE
+            conversation = None
+            if status is SubagentStatus.RUNNING:
+                conversation = await conversation_store.load_conversation(
+                    ctx.user_id, ctx.message_thread_id, sid)
+                if conversation is None:
+                    # An unreadable payload cannot be resumed; keep the
+                    # record visible as idle rather than crashing the init.
+                    status = SubagentStatus.IDLE
+            model = row['model']
+            subs[sid] = SubagentRecord(
+                id=sid,
+                description=str(row['description'] or ''),
+                parent=ctx,
+                conversation=conversation,
+                model=str(model) if model is not None else None,
+                status=status,
+                inbox=SubagentInbox(
+                    get_thread_queue(ctx),
+                    address(ctx.user_id, ctx.message_thread_id, sid)),
+            )
+        ctx.thread_data.subagents = subs
+        await get_main_inbox(ctx).recover()
+        for record in subs.values():
+            await record.inbox.recover()
+        # Release the connection after recovery: an idle thread should not
+        # hold an open handle (the queue reconnects on the next delivery).
+        await get_thread_queue(ctx).close()
+        for record in subs.values():
+            if record.status is not SubagentStatus.RUNNING:
+                continue
+            record.started_at = time.monotonic()
+            record.task = asyncio.create_task(
+                _run_subagent(ctx, record, model=record.model))
+    except Exception:
+        # Let the next init retry instead of leaving the thread half
+        # restored for the rest of the process's life.
+        ctx.thread_data.subagents_restored = False
+        raise

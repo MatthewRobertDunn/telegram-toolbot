@@ -109,3 +109,7 @@ async def init_conversation(ctx: ChatUpdateContext):
         ctx.conversation = await load_conversation(
             ctx.user_id, ctx.message_thread_id) or Conversation()
     ctx.conversation.set_system_head(ctx.system_prompt)
+    # Rebuild this thread's subagent records from sqlite (once per thread;
+    # the function guards itself). Imported locally to avoid a cycle.
+    from tools.subagent import restore_subagents
+    await restore_subagents(ctx)
