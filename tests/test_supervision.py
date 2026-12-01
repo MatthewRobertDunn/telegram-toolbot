@@ -27,8 +27,9 @@ def setUpModule():
     # The worker persists every queued job; keep unit tests hermetic by
     # stubbing the save (persistence itself is covered in
     # test_conversation_persistence.py).
-    patcher = mock.patch.object(gq, 'save_conversation',
-                                mock.AsyncMock())
+    patcher = mock.patch(
+        'persistence.conversation_store.save_conversation',
+        mock.AsyncMock())
     patcher.start()
     global _save_patcher
     _save_patcher = patcher

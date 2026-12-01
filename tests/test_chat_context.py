@@ -17,8 +17,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from agent_inbox import SubagentInbox
 from chat_update_context import (AgentContext,
                                  ChatUpdateContext,
+                                 ThreadData,
                                  create_chat_update_context)
 from conversation import Conversation
+from fake_message_queue import FakeMessageQueue
 from mock_context import mock_ctx
 
 SETTINGS = SimpleNamespace(
@@ -29,7 +31,7 @@ SETTINGS = SimpleNamespace(
 def _parent() -> ChatUpdateContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
-    ctx.thread_data.main_inbox = SubagentInbox()
+    ctx.thread_data.main_inbox = SubagentInbox(FakeMessageQueue(), '1.None.0')
     ctx.thread_data.conversation_epoch = 3
     return ctx
 
@@ -113,6 +115,13 @@ class TestSubagentContextIsolation(unittest.TestCase):
 
 
 class TestThreadKeyedStorage(unittest.TestCase):
+
+    def test_restore_and_queue_start_empty(self):
+        # Per-thread durable state starts unset: restore is a one-shot
+        # on first init, and the queue is created on first use.
+        thread = ThreadData()
+        self.assertFalse(thread.subagents_restored)
+        self.assertIsNone(thread.message_queue)
 
     def test_same_thread_returns_shared_state(self):
         store: dict = {}

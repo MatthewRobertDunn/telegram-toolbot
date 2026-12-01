@@ -1,17 +1,17 @@
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 import config
-from agent_inbox import (PARENT_ID, TERMINAL_STATES, SubagentInbox,
+from agent_inbox import (PARENT_ID, RUN_END_STATES, SubagentInbox,
                          SubagentMessage)
 from async_utils import atomic, atomic_call
 from tool_registry import ToolSurface
 from chat_update_context import AgentContext, ChatUpdateContext
-from conversation import (Conversation, ConversationMessage,
-                          ConversationMessageType)
+from conversation import Conversation, ConversationMessage
 from user_settings import UserSettings
 from .draft_streamer import DraftSink, DraftStreamer, NullDraftSink
 from .consume_stream import ConsumeStreamResult, consume_stream
@@ -109,49 +109,55 @@ def _receipt_summary(message: SubagentMessage) -> str:
     # Non-parent mail always carries a description: subagent_start
     # rejects empty ones, so every record-backed message has one.
     summary = f"Subagent **{message.id}** *{message.description}*"
-    if message.state in TERMINAL_STATES:
+    if message.state in RUN_END_STATES:
         summary += f" — {message.state}"
     return summary
 
 
 async def _drain_inbox(conversation: Conversation,
                        inbox: SubagentInbox | None,
-                       chat: ChatUpdateContext | None = None) -> int:
+                       chat: ChatUpdateContext | None = None,
+                       on_change: Callable[[Conversation], Awaitable[None]]
+                       | None = None) -> int:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
     point, so an injected message can never split an assistant tool_calls
-    message from its tool results. Returns the number drained. Display text
-    is built here from the structured fields. With ``chat`` (the parent
-    loop only) and show_tool_output on, each message is also posted as a
-    collapsible receipt whose ids are linked to the injected turn, so
-    /undo deletes the post with the turn. Subagent loops pass no chat and
-    stay silent.
+    message from its tool results. Returns the number drained. With ``chat``
+    (the parent loop only) and show_tool_output on, each message is also
+    posted as a collapsible receipt linked to the injected turn.
+
+    Ordering invariant: ``on_change`` persists the conversation *before*
+    ``acknowledge`` deletes the queue row, so a crash redelivers the message
+    rather than losing it; ``contains_inbox_message`` makes that redelivery
+    a no-op instead of a duplicate turn. If the hook raises, the row survives.
     """
     if inbox is None:
         return 0
     drained = 0
     while True:
-        try:
-            message = inbox.get_nowait()
-        except asyncio.QueueEmpty:
+        message = await inbox.dequeue()
+        if message is None:
             break
-        # No await between the queue pop and the conversation append:
-        # asyncio can only cancel at an await, so the delivery is either
-        # fully committed with the message consumed, or not consumed at
-        # all. Do not insert an await here (a DB write, an API call)
-        # without reordering - that would open a window where /stop can
-        # drop the message on the floor.
-        user_message = conversation.add_user(
-            message.format(), message_type=ConversationMessageType.AGENT_MESSAGE)
-        if chat is not None and chat.settings.show_tool_output:
-            await atomic_call(
-                lambda: chat.messaging.send_collapsible(
-                    _receipt_summary(message),
-                    message.result or f"({message.state})"),
-                user_message.add_telegram_message_id,
-            )
-        drained += 1
+        queue_id = message.queue_id
+        # dequeue() stamps the id from the queue row, so it is never None.
+        assert queue_id is not None
+        if not conversation.contains_inbox_message(queue_id):
+            user_message = conversation.add_inbox_message(
+                queue_id, message.format())
+            if chat is not None and chat.settings.show_tool_output:
+                # Post the receipt BEFORE persisting so the Telegram ids are
+                # in the payload we are about to write.
+                summary = _receipt_summary(message)
+                body = message.result or f"({message.state})"
+                await atomic_call(
+                    lambda: chat.messaging.send_collapsible(summary, body),
+                    user_message.add_telegram_message_id,
+                )
+            if on_change is not None:
+                await on_change(conversation)
+            drained += 1
+        await inbox.acknowledge(message)
     return drained
 
 
@@ -184,6 +190,7 @@ class RunConfig:
     model: str | None = None
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
+    on_change: Callable[[Conversation], Awaitable[None]] | None = None
     stream_drafts: bool = True
     announce_tools: bool = True
 
@@ -379,6 +386,8 @@ async def run_llm(ctx: AgentContext,
                   conversation: Conversation | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
+                  on_change: Callable[[Conversation], Awaitable[None]]
+                  | None = None,
                   stream_drafts: bool = True,
                   announce_tools: bool = True) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
@@ -391,11 +400,19 @@ async def run_llm(ctx: AgentContext,
     at the top of every iteration - the only injection point. conversation
     defaults to ctx.conversation; nested calls construct their own, whose
     fresh id becomes that request's x-opencode-session.
+
+    ``on_change`` is an optional persistence hook called with the
+    conversation whenever it has grown something worth keeping: after each
+    drained inbox message (before that message's queue row is
+    acknowledged, so a failed save redelivers instead of losing mail) and
+    after each tool-call round (so the calls and their results survive a
+    crash before the next completion request).
     """
     conversation = (conversation if conversation is not None
                     else ctx.conversation)
     cfg = RunConfig(model=model, conversation=conversation,
-                    tools=tools, inbox=inbox, stream_drafts=stream_drafts,
+                    tools=tools, inbox=inbox, on_change=on_change,
+                    stream_drafts=stream_drafts,
                     announce_tools=announce_tools)
     settings = ctx.settings
     effective_model = cfg.model if cfg.model is not None else settings.model
@@ -405,7 +422,8 @@ async def run_llm(ctx: AgentContext,
     await caps.streamer.start()
 
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat)
+        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat,
+                           cfg.on_change)
         message = await _one_completion(
             cfg, settings, caps.streamer,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
@@ -428,3 +446,8 @@ async def run_llm(ctx: AgentContext,
             return NO_CONTENT_MESSAGE
         await _dispatch_tool_calls(ctx, conversation, message, tool_map,
                                    caps.announce_chat)
+        # Persist the tool round (calls plus results) before asking the
+        # model for the next completion: a crash in between must not lose
+        # an assistant tool_calls turn whose results already ran.
+        if cfg.on_change is not None:
+            await cfg.on_change(conversation)
