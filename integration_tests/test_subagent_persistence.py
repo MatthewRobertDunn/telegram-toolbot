@@ -27,7 +27,7 @@ from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
                          address, get_main_inbox)
 from conversation import Conversation
 from persistence import conversation_store
-from persistence.message_queue import MessageQueue
+from persistence.message_queue import create_message_queue
 from tool_registration import register_tools
 from tools import subagent as subagent_mod
 from tools.subagent import restore_subagents, subagent_start, subagent_steer
@@ -86,17 +86,15 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self._wakeup_patch.stop()
         # Anything still running is cancelled, then this user's persisted
-        # subagent rows and queued mail are dropped so later runs start
-        # clean.
+        # subagent rows are dropped so later runs start clean. Queued mail
+        # needs no cleanup here: each test uses its own user id, so rows
+        # cannot leak between tests, and every inbox operation opens and
+        # closes its own connection.
         for record in list(self.ctx.thread_data.subagents.values()):
             if record.task is not None and not record.task.done():
                 record.task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await record.task
-        queue = self.ctx.thread_data.message_queue
-        if queue is not None:
-            await queue.delete_for_thread(self.ctx.message_thread_id)
-            await queue.close()
         await conversation_store.delete_thread_subagents(self.uid, None)
 
     async def _start(self, prompt: str = TRIVIAL_PROMPT) -> str:
@@ -178,45 +176,46 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
             Conversation([{"role": "user",
                            "content": "half-finished work"}]),
             status="running", description="Restored run", model=CHEAP_MODEL)
-        queue = MessageQueue()
-        try:
-            # One undelivered piece of mail for the restored subagent.
-            await SubagentInbox(
-                queue, address(self.uid, None, sid)).send(
-                SubagentMessage(id="parent", state=SubagentStatus.RUNNING,
-                                result="recovered mail"))
+        # One undelivered piece of mail for the restored subagent. The
+        # queue payload is the serialised SubagentMessage; the queue never
+        # parses it, so the inbox rebuilds the message on read.
+        async with create_message_queue() as q:
+            await q.send(
+                "parent", address(self.uid, None, sid),
+                SubagentMessage(id="parent", state=SubagentStatus.STEER,
+                                result="Recovered note").to_json())
 
-            await restore_subagents(self.ctx)
+        await restore_subagents(self.ctx)
 
-            record = self.ctx.thread_data.subagents.get(sid)
-            assert record is not None
-            self.assertIs(record.status, SubagentStatus.RUNNING)
-            assert record.conversation is not None
-            self.assertEqual(record.conversation.messages[-1]["content"],
-                             "half-finished work")
-            # The queued mail was already in sqlite, so the restored
-            # inbox reads it without a load step.
-            assert record.inbox is not None
-            mail = await record.inbox.dequeue()
-            assert mail is not None
-            self.assertEqual(mail.result, "recovered mail")
+        record = self.ctx.thread_data.subagents.get(sid)
+        assert record is not None
+        self.assertIs(record.status, SubagentStatus.RUNNING)
+        assert record.conversation is not None
+        self.assertEqual(record.conversation.messages[-1]["content"],
+                         "half-finished work")
+        # The queued mail was already in sqlite, so the restored
+        # inbox reads it without a load step.
+        assert record.inbox is not None
+        mail = await record.inbox.dequeue()
+        assert mail is not None
+        self.assertEqual(mail.id, "parent")
+        self.assertIs(mail.state, SubagentStatus.STEER)
+        self.assertEqual(mail.result, "Recovered note")
 
-            # Let the resumed task reach its first await (it has not
-            # reached the model), then stop it: the cancellation cleanup
-            # inside _run_subagent owns the IDLE transition, so it has to
-            # have started before it is cancelled.
-            assert record.task is not None
-            await asyncio.sleep(0)
-            record.task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await record.task
-            self.assertIs(record.status, SubagentStatus.IDLE)
-            row = await _row(self.uid, sid)
-            assert row is not None
-            self.assertEqual(row["status"], "idle")
-            self.assertIn("half-finished work", row["payload"])
-        finally:
-            await queue.close()
+        # Let the resumed task reach its first await (it has not
+        # reached the model), then stop it: the cancellation cleanup
+        # inside _run_subagent owns the IDLE transition, so it has to
+        # have started before it is cancelled.
+        assert record.task is not None
+        await asyncio.sleep(0)
+        record.task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await record.task
+        self.assertIs(record.status, SubagentStatus.IDLE)
+        row = await _row(self.uid, sid)
+        assert row is not None
+        self.assertEqual(row["status"], "idle")
+        self.assertIn("half-finished work", row["payload"])
 
 
 if __name__ == "__main__":

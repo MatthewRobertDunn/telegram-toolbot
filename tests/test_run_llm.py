@@ -12,8 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import config
 from agent_inbox import (RUN_END_STATES, SubagentInbox, SubagentMessage,
                          SubagentStatus, address)
-from fake_message_queue import FakeMessageQueue
 from handlers import run_llm as run_llm_mod
+from persistence.message_queue import MessageQueue
 from tool_registry import ToolSurface
 from conversation import Conversation
 from messaging import Messaging
@@ -342,30 +342,31 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
     # message is redelivered instead of lost.
 
     async def _inbox(self, message):
-        inbox = SubagentInbox(FakeMessageQueue(), address(1, None, '0'))
+        # A unique address per test keeps this test's row from leaking into
+        # the next test's drain (the shared test DB is per-process).
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         return inbox
 
     async def test_drain_order_persist_before_acknowledge(self):
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
-        queue = FakeMessageQueue()
-        inbox = SubagentInbox(queue, address(1, None, '0'))
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
         order: list = []
-        original_acknowledge = queue.acknowledge
+        original_acknowledge = MessageQueue.acknowledge
 
         async def on_change(conversation):
             order.append('persist')
 
-        async def acknowledge(message_id):
+        async def spy(self_q, message_id):
             order.append('ack')
-            await original_acknowledge(message_id)
+            await original_acknowledge(self_q, message_id)
 
-        queue.acknowledge = acknowledge  # type: ignore[method-assign]
-        drained = await run_llm_mod._drain_inbox(
-            conversation, inbox, on_change=on_change)
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            drained = await run_llm_mod._drain_inbox(
+                conversation, inbox, on_change=on_change)
         self.assertEqual(drained, 1)
         # add_inbox_message -> persist -> acknowledge, in that order.
         self.assertEqual(order, ['persist', 'ack'])
@@ -377,7 +378,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
                          message.queue_id)
 
     async def test_send_stamps_the_queue_row_id(self):
-        inbox = SubagentInbox(FakeMessageQueue(), address(1, None, '0'))
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='r')
         await inbox.send(message)
@@ -391,8 +392,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         # on_change, no duplicate turn.
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
-        queue = FakeMessageQueue()
-        inbox = SubagentInbox(queue, address(1, None, '0'))
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
         queue_id = message.queue_id
@@ -400,15 +400,15 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         conversation.add_inbox_message(queue_id, 'the report')
         on_change = unittest.mock.AsyncMock()
         acknowledged: list = []
-        original_acknowledge = queue.acknowledge
+        original_acknowledge = MessageQueue.acknowledge
 
-        async def acknowledge(message_id):
+        async def spy(self_q, message_id):
             acknowledged.append(message_id)
-            await original_acknowledge(message_id)
+            await original_acknowledge(self_q, message_id)
 
-        queue.acknowledge = acknowledge  # type: ignore[method-assign]
-        drained = await run_llm_mod._drain_inbox(
-            conversation, inbox, on_change=on_change)
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            drained = await run_llm_mod._drain_inbox(
+                conversation, inbox, on_change=on_change)
         self.assertEqual(drained, 0)
         self.assertEqual(acknowledged, [queue_id])
         on_change.assert_not_awaited()
@@ -422,8 +422,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         # message: the queue row survives so the next drain redelivers it.
         message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
                                   description='T', result='boom report')
-        queue = FakeMessageQueue()
-        inbox = SubagentInbox(queue, address(1, None, '0'))
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
 
@@ -431,16 +430,16 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError('db down')
 
         acknowledged: list = []
-        original_acknowledge = queue.acknowledge
+        original_acknowledge = MessageQueue.acknowledge
 
-        async def acknowledge(message_id):
+        async def spy(self_q, message_id):
             acknowledged.append(message_id)
-            await original_acknowledge(message_id)
+            await original_acknowledge(self_q, message_id)
 
-        queue.acknowledge = acknowledge  # type: ignore[method-assign]
-        with self.assertRaises(RuntimeError):
-            await run_llm_mod._drain_inbox(conversation, inbox,
-                                           on_change=on_change)
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            with self.assertRaises(RuntimeError):
+                await run_llm_mod._drain_inbox(conversation, inbox,
+                                               on_change=on_change)
         self.assertEqual(acknowledged, [])
         self.assertFalse(await inbox.empty())
         # The turn was staged (it is in the conversation being saved) but
