@@ -9,7 +9,10 @@ from commands import bot_commands, register_commands
 from persistence.memory_store import create_memory_store
 from persistence.settings_store import create_settings_store
 from persistence.journal_store import create_journal_store
-from persistence.cleanup import purge_stale_thread_rows
+from persistence.cleanup import (purge_stale_subagent_conversations,
+                                 purge_stale_thread_rows)
+from persistence.conversation_store import (create_conversation_store,
+                                            migrate_settings_conversations)
 from file_ops import read_file
 from handlers.message_handlers import text_message_handler
 from handlers.upload_handler import upload_handler
@@ -40,6 +43,20 @@ async def post_init(application: Application):
         await settings_store.create_schema()
     async with create_journal_store() as journal_store:
         await journal_store.create_schema()
+    async with create_conversation_store() as conversation_store:
+        await conversation_store.create_schema()
+    # One-time: move the pre-existing main conversations out of the
+    # settings table and into the conversations table. Runs before the
+    # purge so rows the purge would otherwise strand are visible.
+    try:
+        migrated = await migrate_settings_conversations()
+        if migrated:
+            logger.info('Migrated %d legacy conversation row(s) from the '
+                        'settings table', migrated)
+    except Exception as e:
+        # A failed migration must not refuse to start; the legacy rows
+        # keep loading through the settings-table fallback.
+        logger.warning("Conversation migration failed: %s", e)
     # Housekeeping before anything touches the database: a purge racing
     # a live save would delete rows the save re-creates anyway, so
     # starting one-off is the safe ordering.
@@ -48,6 +65,11 @@ async def post_init(application: Application):
     except Exception as e:
         # Stale rows are not worth refusing to start the bot over.
         logger.warning("Startup cleanup failed: %s", e)
+    try:
+        await purge_stale_subagent_conversations()
+    except Exception as e:
+        # Stale subagent rows are not worth refusing to start the bot over.
+        logger.warning("Startup subagent cleanup failed: %s", e)
     try:
         await manager.recover_leftover_sandboxes()
     except Exception as e:
