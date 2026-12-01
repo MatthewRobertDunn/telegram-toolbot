@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import config
 from agent_inbox import (RUN_END_STATES, SubagentInbox, SubagentMessage,
-                         SubagentStatus)
+                         SubagentStatus, address)
+from fake_message_queue import FakeMessageQueue
 from handlers import run_llm as run_llm_mod
 from tool_registry import ToolSurface
 from conversation import Conversation
@@ -340,46 +341,49 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
     # any point before the acknowledge must leave the row in place so the
     # message is redelivered instead of lost.
 
-    def _inbox(self, message):
-        inbox = SubagentInbox()
-        inbox.put_nowait(message)
+    async def _inbox(self, message):
+        inbox = SubagentInbox(FakeMessageQueue(), address(1, None, '0'))
+        await inbox.send(message)
         return inbox
 
     async def test_drain_order_persist_before_acknowledge(self):
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
-        inbox = self._inbox(message)
+        queue = FakeMessageQueue()
+        inbox = SubagentInbox(queue, address(1, None, '0'))
+        await inbox.send(message)
         conversation = Conversation([])
         order: list = []
+        original_acknowledge = queue.acknowledge
 
         async def on_change(conversation):
             order.append('persist')
 
-        async def acknowledge(msg):
+        async def acknowledge(message_id):
             order.append('ack')
+            await original_acknowledge(message_id)
 
-        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        queue.acknowledge = acknowledge  # type: ignore[method-assign]
         drained = await run_llm_mod._drain_inbox(
             conversation, inbox, on_change=on_change)
         self.assertEqual(drained, 1)
         # add_inbox_message -> persist -> acknowledge, in that order.
         self.assertEqual(order, ['persist', 'ack'])
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         users = [m for m in conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 1)
         self.assertEqual(users[0]['content'], message.format())
         self.assertEqual(users[0]['custom']['inbox_message_id'],
                          message.queue_id)
 
-    async def test_memory_only_send_stamps_a_local_id(self):
-        inbox = SubagentInbox()
+    async def test_send_stamps_the_queue_row_id(self):
+        inbox = SubagentInbox(FakeMessageQueue(), address(1, None, '0'))
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='r')
         await inbox.send(message)
         queue_id = message.queue_id
         assert queue_id is not None
-        self.assertLess(queue_id, 0,
-                        'memory-only ids must not collide with sqlite ids')
+        self.assertGreater(queue_id, 0)
 
     async def test_already_delivered_message_is_dropped_without_a_turn(self):
         # A redelivery (row survived a crash after the save) is
@@ -387,7 +391,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         # on_change, no duplicate turn.
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
-        inbox = SubagentInbox()
+        queue = FakeMessageQueue()
+        inbox = SubagentInbox(queue, address(1, None, '0'))
         await inbox.send(message)
         conversation = Conversation([])
         queue_id = message.queue_id
@@ -395,41 +400,49 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         conversation.add_inbox_message(queue_id, 'the report')
         on_change = unittest.mock.AsyncMock()
         acknowledged: list = []
+        original_acknowledge = queue.acknowledge
 
-        async def acknowledge(msg):
-            acknowledged.append(msg)
+        async def acknowledge(message_id):
+            acknowledged.append(message_id)
+            await original_acknowledge(message_id)
 
-        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        queue.acknowledge = acknowledge  # type: ignore[method-assign]
         drained = await run_llm_mod._drain_inbox(
             conversation, inbox, on_change=on_change)
         self.assertEqual(drained, 0)
-        self.assertEqual(acknowledged, [message])
+        self.assertEqual(acknowledged, [queue_id])
         on_change.assert_not_awaited()
+        self.assertTrue(await inbox.empty())
         # No duplicate turn: only the pre-existing one.
         self.assertEqual(
             len([m for m in conversation.messages if m['role'] == 'user']), 1)
 
     async def test_on_change_raising_skips_the_acknowledge(self):
         # The hook failing (e.g. the DB write) must NOT consume the
-        # message: the durable row survives so recover() redelivers it.
+        # message: the queue row survives so the next drain redelivers it.
         message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
                                   description='T', result='boom report')
-        inbox = self._inbox(message)
+        queue = FakeMessageQueue()
+        inbox = SubagentInbox(queue, address(1, None, '0'))
+        await inbox.send(message)
         conversation = Conversation([])
 
         async def on_change(conversation):
             raise RuntimeError('db down')
 
         acknowledged: list = []
+        original_acknowledge = queue.acknowledge
 
-        async def acknowledge(msg):
-            acknowledged.append(msg)
+        async def acknowledge(message_id):
+            acknowledged.append(message_id)
+            await original_acknowledge(message_id)
 
-        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        queue.acknowledge = acknowledge  # type: ignore[method-assign]
         with self.assertRaises(RuntimeError):
             await run_llm_mod._drain_inbox(conversation, inbox,
                                            on_change=on_change)
         self.assertEqual(acknowledged, [])
+        self.assertFalse(await inbox.empty())
         # The turn was staged (it is in the conversation being saved) but
         # the message was not consumed durably.
         users = [m for m in conversation.messages if m['role'] == 'user']
@@ -443,7 +456,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             thinking_keep=False), conversation=[])
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
-        inbox = self._inbox(message)
+        inbox = await self._inbox(message)
         saved: list = []
 
         async def on_change(conversation):

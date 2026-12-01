@@ -20,6 +20,7 @@ from chat_update_context import (AgentContext,
                                  ThreadData,
                                  create_chat_update_context)
 from conversation import Conversation
+from fake_message_queue import FakeMessageQueue
 from mock_context import mock_ctx
 
 SETTINGS = SimpleNamespace(
@@ -30,7 +31,7 @@ SETTINGS = SimpleNamespace(
 def _parent() -> ChatUpdateContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
-    ctx.thread_data.main_inbox = SubagentInbox()
+    ctx.thread_data.main_inbox = SubagentInbox(FakeMessageQueue(), '1.None.0')
     ctx.thread_data.conversation_epoch = 3
     return ctx
 

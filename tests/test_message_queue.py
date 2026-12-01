@@ -51,10 +51,9 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         """No connection (hence no worker thread) is held between calls."""
         self.assertIsNone(getattr(queue, '_conn', None))
 
-    async def _send(self, to_addr: str, message: str,
-                    from_addr: str = 'sender',
-                    state: str = 'ready') -> int:
-        return await self.queue.send(from_addr, to_addr, state, message)
+    async def _send(self, to_addr: str, payload: str,
+                    from_addr: str = 'sender') -> int:
+        return await self.queue.send(from_addr, to_addr, payload)
 
     async def test_peek_returns_oldest_message(self) -> None:
         first = await self._send('bob', 'first')
@@ -66,8 +65,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['id'], first)
         self.assertEqual(row['from_addr'], 'sender')
         self.assertEqual(row['to_addr'], 'bob')
-        self.assertEqual(row['state'], 'ready')
-        self.assertEqual(row['message'], 'first')
+        self.assertEqual(row['payload'], 'first')
         self.assertIsInstance(row['created_date'], str)
 
     async def test_recipients_are_isolated_by_to_addr(self) -> None:
@@ -83,13 +81,13 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         bob_row = await self.queue.peek('bob')
         assert bob_row is not None
         self.assertEqual(bob_row['id'], bob_first)
-        self.assertEqual(bob_row['message'], 'for bob')
+        self.assertEqual(bob_row['payload'], 'for bob')
 
         self.assertEqual(
-            [row['message'] for row in await self.queue.drain('bob')],
+            [row['payload'] for row in await self.queue.drain('bob')],
             ['for bob', 'bob again'])
         self.assertEqual(
-            [row['message'] for row in await self.queue.drain('carol')],
+            [row['payload'] for row in await self.queue.drain('carol')],
             ['for carol'])
 
     async def test_drain_returns_everything_in_id_order_without_deleting(
@@ -100,7 +98,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
 
         rows = await self.queue.drain('bob')
         self.assertEqual([row['id'] for row in rows], ids)
-        self.assertEqual([row['message'] for row in rows],
+        self.assertEqual([row['payload'] for row in rows],
                          ['one', 'two', 'three'])
 
         # Nothing was consumed: peek still sees the oldest row and a
@@ -117,7 +115,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         await self.queue.acknowledge(first)
         remaining = await self.queue.drain('bob')
         self.assertEqual([row['id'] for row in remaining], [second])
-        self.assertEqual([row['message'] for row in remaining], ['two'])
+        self.assertEqual([row['payload'] for row in remaining], ['two'])
 
         # Acknowledging an unknown or already-acknowledged id is a no-op.
         await self.queue.acknowledge(first)
@@ -169,12 +167,12 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         # reconnects lazily and sees the queued row.
         peeked = await self.queue.peek('bob')
         assert peeked is not None
-        self.assertEqual(peeked['message'], 'one')
+        self.assertEqual(peeked['payload'], 'one')
         self.assert_connection_closed(self.queue)
 
         await self._send('bob', 'two')
         self.assertEqual(
-            [row['message'] for row in await self.queue.drain('bob')],
+            [row['payload'] for row in await self.queue.drain('bob')],
             ['one', 'two'])
         self.assert_connection_closed(self.queue)
 
@@ -190,7 +188,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row['id'] for row in rows], [first, second])
         peeked = await reopened.peek('bob')
         assert peeked is not None
-        self.assertEqual(peeked['message'], 'one')
+        self.assertEqual(peeked['payload'], 'one')
 
     async def test_default_path_is_config_sql_db_path(self) -> None:
         queue = MessageQueue()
@@ -198,12 +196,12 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         # The path is resolved when the connection opens, not in
         # __init__ - and per operation, so the patch must cover both.
         with mock.patch('config.sql_db_path', self.path):
-            await queue.send('sender', 'bob', 'ready', 'via config')
+            await queue.send('sender', 'bob', 'via config')
             self.assert_connection_closed(queue)
             peeked = await queue.peek('bob')
 
         assert peeked is not None
-        self.assertEqual(peeked['message'], 'via config')
+        self.assertEqual(peeked['payload'], 'via config')
 
 
 if __name__ == '__main__':

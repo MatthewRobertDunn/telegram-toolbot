@@ -17,21 +17,20 @@ still queued.
 
 Cross-agent traffic is strongly typed: every inbox carries
 ``SubagentMessage`` (never raw strings) via ``SubagentInbox``, whose
-``send``/``put_nowait``/``get_nowait`` take and return the message shape.
-Display text is built from the fields at drain time (see
-``SubagentMessage.format``) instead of being threaded through as
-pre-rendered strings.
+``send``/``dequeue`` take and return the message shape. Display text is
+built from the fields at drain time (see ``SubagentMessage.format``)
+instead of being threaded through as pre-rendered strings.
 
-An inbox is *durable* when constructed with a ``MessageQueue``: ``send``
-then also writes the message to sqlite (recording its row id on
-``queue_id``), and ``recover`` reloads whatever is still queued for that
-address. A consumer deletes the row with ``acknowledge`` once the
-message is safely in its conversation. Without a queue the inbox is
-memory-only and ``send`` stamps a negative local id, so the shapes and
-the draining code stay identical.
+An inbox is a thin wrapper over a ``MessageQueue``: ``send`` serialises
+the whole message into the queue payload (recording its row id on
+``queue_id``), ``dequeue`` reads the oldest queued row back, and
+``acknowledge`` deletes that row once the message is safely in the
+consumer's conversation. sqlite is therefore the only queue: an idle
+inbox holds no memory and recovered mail is available without a load
+step.
 """
 
-import asyncio
+import json
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -78,8 +77,8 @@ class SubagentMessage:
         steer.
     description: subagent description ("" when unknown/inapplicable).
     result: report body, error detail, progress text, or steer text.
-    queue_id: the durable queue row this message came from, or a negative
-        local id for a memory-only send (None until sent/recovered).
+    queue_id: the queue row this message came from (None until sent or
+        dequeued).
     """
 
     id: str
@@ -98,119 +97,71 @@ class SubagentMessage:
             label += f":\n{self.result}"
         return label
 
+    def to_json(self) -> str:
+        """Serialise the message for a ``MessageQueue`` payload.
+
+        ``queue_id`` is deliberately omitted: it identifies a queue row,
+        not the message itself, and is stamped from that row on read.
+        """
+        return json.dumps({
+            'id': self.id,
+            'state': str(self.state),
+            'description': self.description,
+            'result': self.result,
+        })
+
+    @classmethod
+    def from_json(cls, raw: str, queue_id: int | None = None
+                  ) -> "SubagentMessage":
+        """Rebuild a message from a queue payload."""
+        data = json.loads(raw)
+        return cls(
+            id=str(data['id']),
+            state=SubagentStatus(data['state']),
+            description=str(data.get('description') or ''),
+            result=str(data.get('result') or ''),
+            queue_id=queue_id,
+        )
+
 
 class SubagentInbox:
     """An inbox strongly typed to ``SubagentMessage``.
 
-    The live queue is always in memory, so a drain never touches the
-    database. With a ``MessageQueue`` attached, ``send`` also persists
-    the message and ``recover`` rebuilds pending mail at startup;
-    ``acknowledge`` deletes the stored row once a consumer has committed
-    the message. ``send``/``put_nowait`` reject anything but a
-    ``SubagentMessage`` so unstructured strings can never sneak in.
+    A thin wrapper over a ``MessageQueue``: sqlite is the only queue, so
+    a drain reads (and an acknowledge deletes) a row rather than popping
+    from memory. That means a crash between delivering a message and
+    acknowledging it redelivers the mail, never loses it; consumers
+    dedupe on ``queue_id``.
     """
 
-    def __init__(self, queue: "MessageQueue | None" = None,
-                 address: str = '') -> None:
-        self._memory: asyncio.Queue[SubagentMessage] = asyncio.Queue()
+    def __init__(self, queue: "MessageQueue", address: str) -> None:
         self._queue = queue
-        #: Durable address for this inbox (see ``address``); unused when
-        #: the inbox is memory-only.
         self.address = address
-        # Memory-only sends still get ids, but they must never collide
-        # with real (positive) sqlite row ids used by ``acknowledge``.
-        self._next_local_id = -1
-
-    @property
-    def durable(self) -> bool:
-        """Whether sends are also persisted to sqlite."""
-        return self._queue is not None
 
     async def send(self, message: SubagentMessage) -> None:
-        """Deliver a message, persisting it first when durable.
+        """Deliver a message, stamping it with its queue row id."""
+        message.queue_id = await self._queue.send(
+            message.id, self.address, message.to_json())
 
-        The in-memory put happens after the durable write, so a message
-        that failed to persist never looks delivered.
-        """
-        if not isinstance(message, SubagentMessage):
-            raise TypeError(
-                "SubagentInbox only accepts SubagentMessage, got "
-                f"{type(message).__name__}")
-        queue = self._queue
-        if queue is not None:
-            message.queue_id = await queue.send(
-                message.id, self.address, str(message.state), message.result)
-        else:
-            message.queue_id = self._next_local_id
-            self._next_local_id -= 1
-        self._memory.put_nowait(message)
-
-    def put_nowait(self, message: SubagentMessage) -> None:
-        """Enqueue in memory only (no persistence)."""
-        if not isinstance(message, SubagentMessage):
-            raise TypeError(
-                "SubagentInbox only accepts SubagentMessage, got "
-                f"{type(message).__name__}")
-        self._memory.put_nowait(message)
-
-    def get_nowait(self) -> SubagentMessage:
-        """The oldest queued message; raises ``asyncio.QueueEmpty``."""
-        return self._memory.get_nowait()
-
-    def dequeue(self) -> SubagentMessage | None:
+    async def dequeue(self) -> SubagentMessage | None:
         """The oldest queued message, or None when the inbox is empty.
 
-        A message that never went through ``send``/``recover`` (a bare
-        ``put_nowait``) is stamped with a negative local id here, so a
-        drained message always carries an id for the conversation to
-        dedupe on - each such message getting its own, so two of them
-        can never be mistaken for one redelivery.
+        Peek only: the row stays queued until ``acknowledge`` deletes it.
         """
-        try:
-            message = self._memory.get_nowait()
-        except asyncio.QueueEmpty:
+        row = await self._queue.peek(self.address)
+        if row is None:
             return None
-        if message.queue_id is None:
-            message.queue_id = self._next_local_id
-            self._next_local_id -= 1
-        return message
-
-    async def get(self) -> SubagentMessage:
-        """The oldest queued message, waiting for one when empty.
-
-        Backwards-compatible with the old ``asyncio.Queue`` subclass;
-        the drain paths use ``get_nowait``/``dequeue`` instead.
-        """
-        return await self._memory.get()
-
-    def empty(self) -> bool:
-        return self._memory.empty()
+        return SubagentMessage.from_json(
+            str(row['payload']), queue_id=int(str(row['id'])))
 
     async def acknowledge(self, message: SubagentMessage) -> None:
-        """Delete the durable row behind a delivered message, if any."""
-        queue = self._queue
-        queue_id = message.queue_id
-        if queue is None or queue_id is None or queue_id <= 0:
-            return
-        await queue.acknowledge(queue_id)
+        """Delete the queue row behind a delivered message, if any."""
+        if message.queue_id is not None:
+            await self._queue.acknowledge(message.queue_id)
 
-    async def recover(self) -> None:
-        """Reload still-queued durable mail into memory (oldest first).
-
-        Row ids are kept on each message so a later ``acknowledge`` can
-        delete exactly the rows this process delivered.
-        """
-        queue = self._queue
-        if queue is None:
-            return
-        for row in await queue.drain(self.address):
-            try:
-                state = SubagentStatus(str(row['state']))
-            except ValueError:
-                state = SubagentStatus.IDLE
-            self.put_nowait(SubagentMessage(
-                id=str(row['from_addr']), state=state, description='',
-                result=str(row['message']), queue_id=int(str(row['id']))))
+    async def empty(self) -> bool:
+        """Whether the inbox has no queued mail."""
+        return await self._queue.peek(self.address) is None
 
 
 def address(user_id: int, thread_id: int | None, subagent_id: str) -> str:
