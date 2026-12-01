@@ -8,12 +8,16 @@ threaded settings/conversation rows nothing has touched for a week.
 import logging
 
 from .settings_store import create_settings_store
+from .conversation_store import purge_stale_subagents
 
 logger = logging.getLogger(__name__)
 
 # Rows in a (user, thread) group whose newest ``last_updated`` is older
 # than this are deleted wholesale on the next startup.
 STALE_THREAD_AGE_DAYS = 7
+# Idle/failed subagent conversations untouched for this long are
+# pruned at startup too; ``running`` subagents are never touched.
+STALE_SUBAGENT_AGE_DAYS = 7
 
 
 async def purge_stale_thread_rows(
@@ -29,4 +33,20 @@ async def purge_stale_thread_rows(
     if deleted:
         logger.info('Startup cleanup: purged %d stale thread row(s) '
                     'older than %d day(s)', deleted, max_age_days)
+    return deleted
+
+
+async def purge_stale_subagent_conversations(
+        max_age_days: int = STALE_SUBAGENT_AGE_DAYS) -> int:
+    """Purge idle/failed subagent conversations untouched for the cutoff.
+
+    See ``ConversationStore.purge_stale_subagents`` for what counts as
+    stale; ``running`` subagents are never touched. Returns the number
+    of rows deleted.
+    """
+    deleted = await purge_stale_subagents(max_age_days)
+    if deleted:
+        logger.info('Startup cleanup: purged %d stale subagent '
+                    'conversation(s) older than %d day(s)',
+                    deleted, max_age_days)
     return deleted

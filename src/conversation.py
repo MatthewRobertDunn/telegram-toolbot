@@ -16,8 +16,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from messages import (CUSTOM, ConversationMessageType, add_telegram_ids,
-                      is_thinking, message_type_of, set_message_type,
-                      telegram_ids_of, tool_call_ids)
+                      custom_of, is_thinking, message_type_of,
+                      set_message_type, telegram_ids_of, tool_call_ids)
 from tokens import (TOKENS_PER_CHAR, IMAGE_TOKEN_ESTIMATE, token_count,
                     estimate_conversation_tokens, estimate_message_tokens)
 from transcript import IMAGE_PLACEHOLDER
@@ -115,6 +115,23 @@ class Conversation:
         message.add_telegram_message_id(telegram_message_ids)
         message.message_type = message_type
         return message
+
+    def add_inbox_message(self, message_id: int,
+                          content: str) -> ConversationMessage:
+        """Append an agent-inbox message as a user turn.
+
+        Tagged AGENT_MESSAGE (model-visible user turn, skipped by /undo)
+        and carrying the inbox queue id in local metadata, so a redelivered
+        message can be recognised via contains_inbox_message()."""
+        message = self.add_user(
+            content, message_type=ConversationMessageType.AGENT_MESSAGE)
+        message.setdefault(CUSTOM, {})['inbox_message_id'] = message_id
+        return message
+
+    def contains_inbox_message(self, message_id: int) -> bool:
+        """Whether an inbox message with this queue id is already stored."""
+        return any(custom_of(message).get('inbox_message_id') == message_id
+                   for message in self.messages)
 
     def add_assistant(self, content,
                       telegram_message_ids: int | list[int] | None = None
