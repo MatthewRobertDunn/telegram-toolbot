@@ -152,22 +152,20 @@ class ConversationStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]['status'], 'idle')
 
     async def test_purge_stale_subagents(self):
-        # Running: never purged, however old.
-        await save_conversation(5, None, 'running-1',
+        # Old rows are purged whatever their status.
+        await save_conversation(5, None, 'running-old',
                                 Conversation([{'role': 'user',
                                                'content': 'a'}]),
                                 status='running')
-        # Idle but fresh: not purged.
+        # Fresh rows are kept.
         await save_conversation(5, None, 'idle-fresh',
                                 Conversation([{'role': 'user',
                                                'content': 'b'}]),
                                 status='idle')
-        # Idle and old: purged.
         await save_conversation(5, None, 'idle-old',
                                 Conversation([{'role': 'user',
                                                'content': 'c'}]),
                                 status='idle')
-        # Failed and old: purged.
         await save_conversation(5, None, 'failed-old',
                                 Conversation([{'role': 'user',
                                                'content': 'd'}]),
@@ -178,16 +176,17 @@ class ConversationStoreTest(unittest.IsolatedAsyncioTestCase):
             await db.execute(
                 "UPDATE conversations SET last_updated = "
                 "datetime('now', '-30 days') "
-                "WHERE subagent_id IN ('idle-old', 'failed-old')")
+                "WHERE subagent_id IN ('running-old', 'idle-old', "
+                "'failed-old')")
             await db.commit()
 
         deleted = await purge_stale_subagents(7)
-        self.assertEqual(deleted, 2)
+        self.assertEqual(deleted, 3)
 
         remaining = await load_subagent_rows(5, None, 10)
         ids = [r['subagent_id'] for r in remaining]
-        self.assertIn('running-1', ids)
         self.assertIn('idle-fresh', ids)
+        self.assertNotIn('running-old', ids)
         self.assertNotIn('idle-old', ids)
         self.assertNotIn('failed-old', ids)
 

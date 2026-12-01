@@ -128,16 +128,14 @@ class ConversationStore(AsyncSQLiteStore):
         return cursor.rowcount
 
     async def purge_stale_subagents(self, max_age_days: int) -> int:
-        """Delete idle/failed subagent rows older than the cutoff.
-
-        ``running`` rows are never touched - a live subagent must not be
-        dropped mid-flight. Returns the number of rows deleted.
+        """Delete subagent rows untouched for the cutoff, whatever their
+        status. A live subagent saves on every change, so a row this old
+        is dead. Returns the number of rows deleted.
         """
         db = await self._ready()
         cursor = await db.execute(
             'DELETE FROM conversations '
             'WHERE subagent_id IS NOT NULL '
-            "AND status IN ('idle', 'failed') "
             "AND last_updated < datetime('now', ?)",
             (f'-{max_age_days} days',))
         await db.commit()
@@ -255,10 +253,9 @@ async def update_subagent_status(user_id: int, thread_id: int | None,
 
 
 async def purge_stale_subagents(max_age_days: int = 7) -> int:
-    """Purge idle/failed subagent conversations untouched for the cutoff.
-
-    ``running`` subagents are never deleted. Returns the number of rows
-    deleted.
+    """Purge subagent conversations untouched for the cutoff, whatever
+    their status. A live subagent saves on every change, so a row this
+    old is dead. Returns the number of rows deleted.
     """
     async with create_conversation_store() as store:
         deleted = await store.purge_stale_subagents(max_age_days)
