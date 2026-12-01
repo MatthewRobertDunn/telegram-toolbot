@@ -19,8 +19,8 @@ from persistence.conversation_store import (ConversationStore,
                                             purge_stale_subagents,
                                             save_conversation,
                                             update_subagent_status)
-from persistence.settings_store import (CONVERSATION_KEY, SETTINGS_KEY,
-                                         SettingsStore)
+from persistence.conversation_store import CONVERSATION_KEY
+from persistence.settings_store import SETTINGS_KEY, SettingsStore
 
 
 class ConversationStoreTest(unittest.IsolatedAsyncioTestCase):

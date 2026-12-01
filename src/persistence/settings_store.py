@@ -1,9 +1,7 @@
-import json
 import logging
 
 from .sqlite_store import AsyncSQLiteStore
 from .conversation_store import (
-    _prune_inline_images,
     load_conversation as _load_conversation_row,
     save_conversation as _save_conversation_row,
 )
@@ -14,7 +12,6 @@ logger = logging.getLogger(__name__)
 
 
 SETTINGS_KEY = "user_settings"
-CONVERSATION_KEY = "conversation"
 
 SETTINGS_SCHEMA = '''
     CREATE TABLE IF NOT EXISTS settings (
@@ -31,11 +28,7 @@ SETTINGS_SCHEMA = '''
 class SettingsStore(AsyncSQLiteStore):
     """The settings table: every row carries its thread id.
 
-    Settings rows share SETTINGS_KEY. Conversation payloads used to live
-    here under CONVERSATION_KEY too; they now live in the conversations
-    table (see conversation_store), and CONVERSATION_KEY is kept only for
-    the one-time migration and the legacy read fallback. ``IS`` matches
-    NULL thread ids too.
+    Settings rows share SETTINGS_KEY. ``IS`` matches NULL thread ids too.
     """
 
     def __init__(self, db_path: str | None = None):
@@ -76,11 +69,10 @@ class SettingsStore(AsyncSQLiteStore):
 
         Rows are grouped by (user_id, thread_id) with a non-NULL
         thread_id; when no row in a group has a ``last_updated`` more
-        recent than ``max_age_days`` ago, the whole group goes -
-        settings and conversation rows together, since they share the
-        key. Unthreaded rows (thread_id NULL: the settings template and
-        the global conversation) are never touched - they are the
-        template every new thread clones, not per-thread state.
+        recent than ``max_age_days`` ago, the whole group goes.
+        Unthreaded rows (thread_id NULL: the settings template) are never
+        touched - they are the template every new thread clones, not
+        per-thread state.
 
         ``last_updated`` is CURRENT_TIMESTAMP (UTC 'YYYY-MM-DD
         HH:MM:SS'), which sorts correctly as a plain string against
@@ -98,11 +90,6 @@ class SettingsStore(AsyncSQLiteStore):
             ('now', f'-{max_age_days} days'))
         await db.commit()
         return cursor.rowcount
-
-
-# ``_prune_inline_images`` is implemented in conversation_store and
-# re-exported here (from .conversation_store import _prune_inline_images)
-# so existing imports keep working after the move.
 
 
 def create_settings_store() -> SettingsStore:
@@ -138,53 +125,11 @@ async def save_settings(user_id: int, thread_id: int | None,
 
 async def save_conversation(user_id: int, thread_id: int | None,
                             conversation: Conversation) -> None:
-    """Persist the conversation under the thread's row.
-
-    The single save point is the generation worker (which covers every
-    queued unit of work); the few direct mutations (/start reset)
-    save explicitly at their call site. Delegates to the conversations
-    table - the settings table no longer carries conversation payloads.
-    """
+    """Persist the main conversation in the conversations table."""
     await _save_conversation_row(user_id, thread_id, None, conversation)
 
 
 async def load_conversation(user_id: int,
                             thread_id: int | None) -> Conversation | None:
-    """Load the persisted conversation for the thread, or None when
-    absent/corrupt. Stored payloads are pruned on the way out too (see
-    ``_prune_inline_images``).
-
-    The main conversation lives in the conversations table; delegate
-    there first. Rows still sitting in the settings table from before
-    the migration are read as a fallback so they keep loading until
-    ``migrate_settings_conversations`` has copied them.
-    """
-    conv = await _load_conversation_row(user_id, thread_id, None)
-    if conv is not None:
-        return conv
-    return await _load_legacy_conversation(user_id, thread_id)
-
-
-async def _load_legacy_conversation(user_id: int,
-                                    thread_id: int | None
-                                    ) -> Conversation | None:
-    """Read a pre-migration conversation payload from the settings table.
-
-    The settings table is the old home of the main conversation; after
-    ``migrate_settings_conversations`` copies those rows into the
-    conversations table this fallback is only reached for rows that
-    have not been migrated yet.
-    """
-    async with create_settings_store() as store:
-        raw = await store.get(user_id, CONVERSATION_KEY, thread_id)
-    if raw is None:
-        return None
-    try:
-        data = json.loads(raw)
-        return Conversation(
-            messages=_prune_inline_images(data.get('messages') or []),
-            id=data.get('id'))
-    except (ValueError, AttributeError, TypeError) as e:
-        logger.warning('Could not load conversation for user %d: %s',
-                       user_id, e)
-        return None
+    """Load the persisted main conversation, or None when absent/corrupt."""
+    return await _load_conversation_row(user_id, thread_id, None)

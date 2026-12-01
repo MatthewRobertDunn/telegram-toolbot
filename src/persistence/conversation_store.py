@@ -24,6 +24,11 @@ from conversation import IMAGE_PLACEHOLDER, MAX_IMAGES, Conversation
 logger = logging.getLogger(__name__)
 
 
+# The settings-table key that used to hold the main conversation payload;
+# ``migrate_settings_conversations`` copies those rows into this table.
+CONVERSATION_KEY = 'conversation'
+
+
 CONVERSATION_SCHEMA = '''
     CREATE TABLE IF NOT EXISTS conversations (
         user_id INTEGER NOT NULL,
@@ -281,11 +286,12 @@ async def migrate_settings_conversations() -> int:
             'model, payload) '
             'SELECT user_id, thread_id, NULL, NULL, NULL, NULL, value '
             'FROM settings '
-            "WHERE key = 'conversation' "
+            'WHERE key = ? '
             'AND NOT EXISTS ('
             '  SELECT 1 FROM conversations '
             '  WHERE conversations.user_id = settings.user_id '
             '  AND conversations.thread_id IS settings.thread_id '
-            '  AND conversations.subagent_id IS NULL)')
+            '  AND conversations.subagent_id IS NULL)',
+            (CONVERSATION_KEY,))
         await db.commit()
         return cursor.rowcount

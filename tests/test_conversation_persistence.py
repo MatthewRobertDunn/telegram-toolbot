@@ -12,8 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import persistence.settings_store as settings_store
 from persistence import conversation_store
-from persistence.settings_store import (CONVERSATION_KEY, load_conversation,
-                            save_conversation)
+from persistence.settings_store import load_conversation, save_conversation
 from persistence.settings_store import SettingsStore
 from conversation import Conversation, MAX_IMAGES
 from mock_context import mock_ctx
@@ -76,9 +75,14 @@ class ConversationPersistenceTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(case=label):
                 self.assertIsNone(await load_conversation(user_id, thread_id))
 
-        store = _temp_store(self.path)
+        store = conversation_store.ConversationStore(self.path)
         try:
-            await store.set(7, CONVERSATION_KEY, 'not json{{{', None)
+            db = await store._ready()
+            await db.execute(
+                'INSERT INTO conversations (user_id, thread_id, subagent_id, '
+                'payload) VALUES (7, NULL, NULL, ?)',
+                ('not json{{{',))
+            await db.commit()
         finally:
             await store.close()
         with self.subTest(case='corrupt payload'):
@@ -174,11 +178,14 @@ class ConversationPersistenceTest(unittest.IsolatedAsyncioTestCase):
         # older version, say) must not resurrect them on load.
         count = MAX_IMAGES + 4
         messages = _overcap_messages(count)
-        store = _temp_store(self.path)
+        store = conversation_store.ConversationStore(self.path)
         try:
-            await store.set(5, CONVERSATION_KEY,
-                            json.dumps({'id': 'abc', 'messages': messages}),
-                            None)
+            db = await store._ready()
+            await db.execute(
+                'INSERT INTO conversations (user_id, thread_id, subagent_id, '
+                'payload) VALUES (5, NULL, NULL, ?)',
+                (json.dumps({'id': 'abc', 'messages': messages}),))
+            await db.commit()
         finally:
             await store.close()
 
