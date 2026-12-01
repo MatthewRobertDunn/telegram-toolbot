@@ -530,8 +530,9 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
     async def _patch_generation(self, run_llm_mock=None):
         from handlers import generation_queue as gq
         # The worker persists after every job; keep tests off sqlite.
-        saver = unittest.mock.patch.object(
-            gq, 'save_conversation', unittest.mock.AsyncMock())
+        saver = unittest.mock.patch(
+            'persistence.conversation_store.save_conversation',
+            unittest.mock.AsyncMock())
         run = unittest.mock.patch.object(
             gq, 'run_llm', run_llm_mock or self._draining_run_llm())
         send = unittest.mock.patch.object(

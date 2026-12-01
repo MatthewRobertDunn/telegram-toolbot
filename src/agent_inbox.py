@@ -68,11 +68,6 @@ class SubagentStatus(StrEnum):
 #: as an end state for receipts without being terminal for the record.
 RUN_END_STATES = frozenset({SubagentStatus.IDLE, SubagentStatus.FAILED})
 
-#: Deprecated spelling kept while ``handlers.run_llm`` migrates to
-#: ``RUN_END_STATES`` (it is owned by a companion change). Remove once no
-#: module imports the old name.
-TERMINAL_STATES = RUN_END_STATES
-
 
 @dataclass
 class SubagentMessage:
@@ -163,11 +158,22 @@ class SubagentInbox:
         return self._memory.get_nowait()
 
     def dequeue(self) -> SubagentMessage | None:
-        """The oldest queued message, or None when the inbox is empty."""
+        """The oldest queued message, or None when the inbox is empty.
+
+        A message that never went through ``send``/``recover`` (a bare
+        ``put_nowait``) is stamped with a negative local id here, so a
+        drained message always carries an id for the conversation to
+        dedupe on - each such message getting its own, so two of them
+        can never be mistaken for one redelivery.
+        """
         try:
-            return self._memory.get_nowait()
+            message = self._memory.get_nowait()
         except asyncio.QueueEmpty:
             return None
+        if message.queue_id is None:
+            message.queue_id = self._next_local_id
+            self._next_local_id -= 1
+        return message
 
     async def get(self) -> SubagentMessage:
         """The oldest queued message, waiting for one when empty.

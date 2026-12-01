@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import persistence.settings_store as settings_store
+from persistence import conversation_store
 from persistence.settings_store import (CONVERSATION_KEY, load_conversation,
                             save_conversation)
 from persistence.settings_store import SettingsStore
@@ -102,14 +103,16 @@ class ConversationPersistenceTest(unittest.IsolatedAsyncioTestCase):
         async def job():
             ctx.conversation.add_user('hello')
 
-        with mock.patch.object(gq, 'save_conversation',
-                               wraps=save_conversation) as spy:
+        with mock.patch.object(
+                conversation_store, 'save_conversation',
+                wraps=conversation_store.save_conversation) as spy:
             await gq.submit_task(ctx, job)
             spy.assert_awaited_once()
             args, _ = spy.call_args
             self.assertEqual(args[0], 5)
             self.assertIsNone(args[1])
-            self.assertEqual(args[2].messages[-1]['content'], 'hello')
+            self.assertIsNone(args[2])
+            self.assertEqual(args[3].messages[-1]['content'], 'hello')
 
         loaded = await load_conversation(5, None)
         assert loaded is not None

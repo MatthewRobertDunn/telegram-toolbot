@@ -13,6 +13,7 @@ from conversation import CUSTOM, Conversation
 from agent_inbox import SubagentInbox, SubagentMessage, SubagentStatus, \
     get_main_inbox
 from handlers import generation_queue as gq
+from persistence import conversation_store
 from messaging import Messaging, _split_at_linebreak
 from mock_context import mock_ctx
 
@@ -21,8 +22,9 @@ def setUpModule():
     # The worker persists every queued job; keep unit tests hermetic by
     # stubbing the save (persistence itself is covered in
     # test_conversation_persistence.py).
-    patcher = mock.patch.object(gq, 'save_conversation',
-                                mock.AsyncMock())
+    patcher = mock.patch(
+        'persistence.conversation_store.save_conversation',
+        mock.AsyncMock())
     patcher.start()
     global _save_patcher
     _save_patcher = patcher
@@ -252,6 +254,68 @@ class TestGenerateResponse(unittest.TestCase):
             self.assertEqual(roles, ['user'])
 
         asyncio.run(main())
+
+
+class TestGenerationPersistence(unittest.TestCase):
+    # The main conversation row is now written through the durable
+    # conversation store (agent None), both from the on_change hook
+    # run_llm gets and from an explicit save after the reply lands.
+
+    SAVE = 'persistence.conversation_store.save_conversation'
+
+    def test_reply_triggers_the_explicit_post_run_save(self):
+        bot = _Bot()
+        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
+        with mock.patch.object(gq, 'run_llm',
+                               mock.AsyncMock(return_value='answer')), \
+                mock.patch(self.SAVE) as save:
+            asyncio.run(gq.generate_response(ctx, 'hello'))
+        save.assert_awaited_once()
+        args, _ = save.call_args
+        self.assertEqual(args[0], 5)
+        self.assertIsNone(args[1])
+        self.assertIsNone(args[2])
+        self.assertEqual(args[3].messages[-1]['content'], 'answer')
+
+    def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
+            self):
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+        with mock.patch.object(gq, 'run_llm',
+                               mock.AsyncMock(return_value='answer')) as run, \
+                mock.patch(self.SAVE) as save:
+            asyncio.run(gq.generate_response(ctx, 'hello'))
+            on_change = run.call_args.kwargs['on_change']
+            self.assertIsNotNone(on_change)
+            # What run_llm calls after each drained message / tool round.
+            asyncio.run(on_change(ctx.conversation))
+        save.assert_awaited_with(5, None, None, ctx.conversation)
+
+    def test_a_failing_post_run_save_does_not_kill_the_reply(self):
+        # Best-effort: the item-end persistence still runs, so a crash of
+        # the explicit save must not surface to the user.
+        bot = _Bot()
+        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
+        send = mock.AsyncMock(return_value=[9])
+        with mock.patch.object(gq, 'run_llm',
+                               mock.AsyncMock(return_value='answer')), \
+                mock.patch.object(ctx.messaging, 'send_message', send), \
+                mock.patch(self.SAVE,
+                           mock.AsyncMock(side_effect=RuntimeError('db'))):
+            asyncio.run(gq.generate_response(ctx, 'hello'))
+        send.assert_awaited_once()
+        self.assertEqual(ctx.conversation.messages[-1]['content'], 'answer')
+
+    def test_worker_persists_the_main_row_via_conversation_store(self):
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+
+        async def job():
+            ctx.conversation.add_user('hello')
+
+        with mock.patch(self.SAVE) as save:
+            asyncio.run(gq.submit_task(ctx, job))
+        args, _ = save.call_args
+        self.assertEqual((args[0], args[1], args[2]), (5, None, None))
+        self.assertEqual(args[3].messages[-1]['content'], 'hello')
 
 
 class TestStopCommand(unittest.TestCase):
