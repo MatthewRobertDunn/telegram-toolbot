@@ -329,7 +329,7 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
     except Exception:
         logger.warning('subagent %s final save failed', record.id,
                        exc_info=True)
-    # The run is over: drop the in-memory history. sqlite is now the source
+    # The run is over: drop the in-memory history. sqlite is the source
     # of truth, so a steer reloads exactly what was persisted.
     record.conversation = None
     if record.mark_notified():

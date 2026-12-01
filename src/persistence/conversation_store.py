@@ -5,11 +5,6 @@ table, keyed by ``(user_id, thread_id, subagent_id)``. A NULL
 ``subagent_id`` marks the main conversation for a thread; subagent rows
 carry a status (``running``, ``idle`` or ``failed``) and an optional
 description and model. A NULL ``thread_id`` means unthreaded.
-
-The settings table used to hold the main conversation payload too. The
-one-time migration that moved it here lives in
-``migrate_settings_conversations``; settings themselves never moved -
-they are still keyed by ``SETTINGS_KEY`` in the settings table.
 """
 
 from __future__ import annotations
@@ -24,8 +19,8 @@ from conversation import IMAGE_PLACEHOLDER, MAX_IMAGES, Conversation
 logger = logging.getLogger(__name__)
 
 
-# The settings-table key that used to hold the main conversation payload;
-# ``migrate_settings_conversations`` copies those rows into this table.
+# Settings-table key under which pre-existing main-conversation payloads
+# are found; ``migrate_settings_conversations`` copies them into this table.
 CONVERSATION_KEY = 'conversation'
 
 
@@ -272,8 +267,8 @@ async def purge_stale_subagents(max_age_days: int = 7) -> int:
 
 
 async def migrate_settings_conversations() -> int:
-    """One-time: copy legacy settings 'conversation' rows into the
-    conversations table where no row exists yet.
+    """Copy settings-table 'conversation' rows into the conversations
+    table where no row exists yet.
 
     Returns the number of rows inserted. Idempotent: rows already
     present are skipped.
