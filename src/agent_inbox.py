@@ -19,15 +19,10 @@ Cross-agent traffic is strongly typed: every inbox carries
 ``SubagentMessage`` (never raw strings) via ``SubagentInbox``, whose
 ``send``/``dequeue`` take and return the message shape. Display text is
 built from the fields at drain time (see ``SubagentMessage.format``)
-instead of being threaded through as pre-rendered strings.
-
-An inbox is a thin wrapper over a ``MessageQueue``: ``send`` serialises
-the whole message into the queue payload (recording its row id on
-``queue_id``), ``dequeue`` reads the oldest queued row back, and
-``acknowledge`` deletes that row once the message is safely in the
-consumer's conversation. sqlite is therefore the only queue: an idle
-inbox holds no memory and recovered mail is available without a load
-step.
+instead of being threaded through as pre-rendered strings. sqlite is the
+only queue: an idle inbox holds nothing in memory, and a crash between
+delivering and acknowledging redelivers the mail (consumers dedupe on
+``queue_id``).
 """
 
 import json

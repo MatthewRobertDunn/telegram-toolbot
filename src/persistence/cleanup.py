@@ -1,8 +1,9 @@
 """Startup database housekeeping.
 
-``purge_stale_thread_rows`` runs once at service startup (from
-``chatbot.post_init``, after the schemas are created) and deletes the
-threaded settings/conversation rows nothing has touched for a week.
+``clean_up`` runs once at service startup (from ``chatbot.post_init``,
+after the schemas are created) and deletes the stale rows nothing has
+touched for a week: thread-scoped settings rows and stale subagent
+conversations.
 """
 
 import logging
@@ -15,8 +16,7 @@ logger = logging.getLogger(__name__)
 # Rows in a (user, thread) group whose newest ``last_updated`` is older
 # than this are deleted wholesale on the next startup.
 STALE_THREAD_AGE_DAYS = 7
-# Idle/failed subagent conversations untouched for this long are
-# pruned at startup too; ``running`` subagents are never touched.
+# Subagent conversations untouched for this long are pruned at startup too.
 STALE_SUBAGENT_AGE_DAYS = 7
 
 
@@ -38,11 +38,10 @@ async def purge_stale_thread_rows(
 
 async def purge_stale_subagent_conversations(
         max_age_days: int = STALE_SUBAGENT_AGE_DAYS) -> int:
-    """Purge idle/failed subagent conversations untouched for the cutoff.
+    """Purge stale subagent conversations untouched for the cutoff.
 
     See ``ConversationStore.purge_stale_subagents`` for what counts as
-    stale; ``running`` subagents are never touched. Returns the number
-    of rows deleted.
+    stale. Returns the number of rows deleted.
     """
     deleted = await purge_stale_subagents(max_age_days)
     if deleted:
@@ -50,3 +49,9 @@ async def purge_stale_subagent_conversations(
                     'conversation(s) older than %d day(s)',
                     deleted, max_age_days)
     return deleted
+
+
+async def clean_up() -> None:
+    """One startup housekeeping pass; each purge logs its own count."""
+    await purge_stale_thread_rows()
+    await purge_stale_subagent_conversations()

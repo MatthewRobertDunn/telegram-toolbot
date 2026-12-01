@@ -1,11 +1,6 @@
 import logging
 
 from .sqlite_store import AsyncSQLiteStore
-from .conversation_store import (
-    load_conversation as _load_conversation_row,
-    save_conversation as _save_conversation_row,
-)
-from conversation import Conversation
 from user_settings import UserSettings
 
 logger = logging.getLogger(__name__)
@@ -121,15 +116,3 @@ async def save_settings(user_id: int, thread_id: int | None,
     async with create_settings_store() as store:
         await store.set(user_id, SETTINGS_KEY,
                         settings.to_json(), thread_id)
-
-
-async def save_conversation(user_id: int, thread_id: int | None,
-                            conversation: Conversation) -> None:
-    """Persist the main conversation in the conversations table."""
-    await _save_conversation_row(user_id, thread_id, None, conversation)
-
-
-async def load_conversation(user_id: int,
-                            thread_id: int | None) -> Conversation | None:
-    """Load the persisted main conversation, or None when absent/corrupt."""
-    return await _load_conversation_row(user_id, thread_id, None)

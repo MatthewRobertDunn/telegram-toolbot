@@ -12,7 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import persistence.settings_store as settings_store
 from persistence import conversation_store
-from persistence.settings_store import load_conversation, save_conversation
+from persistence.conversation_store import (
+    load_conversation as _load_conversation,
+    save_conversation as _save_conversation,
+)
 from persistence.settings_store import SettingsStore
 from conversation import Conversation, MAX_IMAGES
 from mock_context import mock_ctx
@@ -20,6 +23,14 @@ from mock_context import mock_ctx
 
 def _temp_store(path):
     return SettingsStore(path)
+
+
+async def save_conversation(user_id, thread_id, conversation):
+    await _save_conversation(user_id, thread_id, None, conversation)
+
+
+async def load_conversation(user_id, thread_id):
+    return await _load_conversation(user_id, thread_id, None)
 
 
 def _image_parts(messages):
