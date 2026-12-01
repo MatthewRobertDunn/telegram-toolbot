@@ -240,6 +240,19 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
                         model: str | None) -> None:
     conversation = record.conversation
     assert conversation is not None
+
+    async def on_change(conv: Conversation) -> None:
+        """Keep the RUNNING row current so a crash mid-run loses no rounds.
+
+        Called by run_llm after each drained inbox message (before that
+        message is acknowledged) and after every tool-call round, so the
+        persisted payload always matches the work that has already run.
+        """
+        await conversation_store.save_conversation(
+            parent.user_id, parent.message_thread_id, record.id, conv,
+            status=str(SubagentStatus.RUNNING), description=record.description,
+            model=record.model if record.model is not None else model)
+
     token = _current_subagent.set(record)
     try:
         # Yield once before doing any work, so a stop that lands right
@@ -253,6 +266,7 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
             conversation=conversation,
             tools=surface_for(SUBAGENT),
             inbox=record.inbox,
+            on_change=on_change,
             stream_drafts=False,
             announce_tools=False,
         )
