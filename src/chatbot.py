@@ -9,6 +9,7 @@ from commands import bot_commands, register_commands
 from persistence.memory_store import create_memory_store
 from persistence.settings_store import create_settings_store
 from persistence.journal_store import create_journal_store
+from persistence.message_queue import create_message_queue
 from persistence.cleanup import (purge_stale_subagent_conversations,
                                  purge_stale_thread_rows)
 from persistence.conversation_store import (create_conversation_store,
@@ -45,6 +46,8 @@ async def post_init(application: Application):
         await journal_store.create_schema()
     async with create_conversation_store() as conversation_store:
         await conversation_store.create_schema()
+    async with create_message_queue() as message_queue:
+        await message_queue.create_schema()
     # One-time: move the pre-existing main conversations out of the
     # settings table and into the conversations table. Runs before the
     # purge so rows the purge would otherwise strand are visible.
@@ -55,7 +58,7 @@ async def post_init(application: Application):
                         'settings table', migrated)
     except Exception as e:
         # A failed migration must not refuse to start; the legacy rows
-        # keep loading through the settings-table fallback.
+        # stay in the settings table and are purged with it eventually.
         logger.warning("Conversation migration failed: %s", e)
     # Housekeeping before anything touches the database: a purge racing
     # a live save would delete rows the save re-creates anyway, so

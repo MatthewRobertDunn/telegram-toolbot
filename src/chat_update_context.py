@@ -48,7 +48,6 @@ from skills_store import get_active_skills
 
 if TYPE_CHECKING:
     from agent_inbox import SubagentInbox
-    from persistence.message_queue import MessageQueue
     from tools.subagent import SubagentRecord
     from user_settings import UserSettings
 
@@ -60,9 +59,9 @@ class ThreadData:
     Everything here belongs to one chat/thread, not to the user: the
     conversation, its own settings copy (cloned from the user's template
     on first touch), the serialized generation machinery (queue, worker
-    and tracked task), the durable message queue and subagent inbox, the
-    epoch guarding against stale wakeups, and the subagent records that
-    report back to this thread (restored from sqlite on first init).
+    and tracked task), the main inbox, the epoch guarding against stale
+    wakeups, and the subagent records that report back to this thread
+    (restored from sqlite on first init).
     """
 
     conversation: Conversation | None = None
@@ -79,9 +78,6 @@ class ThreadData:
     generation_worker: asyncio.Task | None = None
     generation_queue: asyncio.Queue | None = None
     main_inbox: "SubagentInbox | None" = None
-    # The thread's durable message queue, created on first use (see
-    # agent_inbox.get_thread_queue) and shared by every inbox here.
-    message_queue: "MessageQueue | None" = None
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
     # One-shot guard: the thread's subagent records are restored from

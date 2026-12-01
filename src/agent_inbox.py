@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from chat_update_context import ChatUpdateContext
-    from persistence.message_queue import MessageQueue
 
 #: Sender id used for parent-originated inbox mail (steers into a
 #: subagent's inbox, parent notes back into its own).
@@ -127,28 +126,31 @@ class SubagentMessage:
 class SubagentInbox:
     """An inbox strongly typed to ``SubagentMessage``.
 
-    A thin wrapper over a ``MessageQueue``: sqlite is the only queue, so
-    a drain reads (and an acknowledge deletes) a row rather than popping
-    from memory. That means a crash between delivering a message and
-    acknowledging it redelivers the mail, never loses it; consumers
-    dedupe on ``queue_id``.
+    SQLite is the only queue: each operation opens a ``MessageQueue`` for
+    the duration of the call and closes it, so a drain reads (and an
+    acknowledge deletes) a row rather than popping from memory. That means
+    a crash between delivering a message and acknowledging it redelivers
+    the mail, never loses it; consumers dedupe on ``queue_id``.
     """
 
-    def __init__(self, queue: "MessageQueue", address: str) -> None:
-        self._queue = queue
+    def __init__(self, address: str) -> None:
         self.address = address
 
     async def send(self, message: SubagentMessage) -> None:
         """Deliver a message, stamping it with its queue row id."""
-        message.queue_id = await self._queue.send(
-            message.id, self.address, message.to_json())
+        from persistence.message_queue import create_message_queue
+        async with create_message_queue() as queue:
+            message.queue_id = await queue.send(
+                message.id, self.address, message.to_json())
 
     async def dequeue(self) -> SubagentMessage | None:
         """The oldest queued message, or None when the inbox is empty.
 
         Peek only: the row stays queued until ``acknowledge`` deletes it.
         """
-        row = await self._queue.peek(self.address)
+        from persistence.message_queue import create_message_queue
+        async with create_message_queue() as queue:
+            row = await queue.peek(self.address)
         if row is None:
             return None
         return SubagentMessage.from_json(
@@ -156,12 +158,17 @@ class SubagentInbox:
 
     async def acknowledge(self, message: SubagentMessage) -> None:
         """Delete the queue row behind a delivered message, if any."""
-        if message.queue_id is not None:
-            await self._queue.acknowledge(message.queue_id)
+        if message.queue_id is None:
+            return
+        from persistence.message_queue import create_message_queue
+        async with create_message_queue() as queue:
+            await queue.acknowledge(message.queue_id)
 
     async def empty(self) -> bool:
         """Whether the inbox has no queued mail."""
-        return await self._queue.peek(self.address) is None
+        from persistence.message_queue import create_message_queue
+        async with create_message_queue() as queue:
+            return await queue.peek(self.address) is None
 
 
 def address(user_id: int, thread_id: int | None, subagent_id: str) -> str:
@@ -173,27 +180,11 @@ def address(user_id: int, thread_id: int | None, subagent_id: str) -> str:
     return f"{user_id}.{thread_id}.{subagent_id}"
 
 
-def get_thread_queue(ctx: "ChatUpdateContext") -> "MessageQueue":
-    """The thread's durable queue, cached on ``thread_data``.
-
-    Imported late: this module stays a leaf for the many callers that
-    only need the message/status vocabulary.
-    """
-    queue = ctx.thread_data.message_queue
-    if queue is None:
-        from persistence.message_queue import MessageQueue
-        queue = MessageQueue()
-        ctx.thread_data.message_queue = queue
-    return queue
-
-
 def get_main_inbox(ctx: "ChatUpdateContext") -> SubagentInbox:
     """The thread's main-assistant inbox (agent "0"), created on demand."""
     inbox = ctx.thread_data.main_inbox
     if inbox is None:
-        inbox = SubagentInbox(
-            get_thread_queue(ctx),
-            address(ctx.user_id, ctx.message_thread_id, "0"))
+        inbox = SubagentInbox(address(ctx.user_id, ctx.message_thread_id, "0"))
         ctx.thread_data.main_inbox = inbox
     return inbox
 

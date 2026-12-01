@@ -34,8 +34,7 @@ from dataclasses import dataclass, field
 
 from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
                          SubagentStatus, address, clear_main_inbox,
-                         conversation_epoch, get_main_inbox,
-                         get_thread_queue)
+                         conversation_epoch, get_main_inbox)
 from chat_update_context import AgentContext, ChatUpdateContext
 from conversation import Conversation
 from handlers.run_llm import run_llm
@@ -155,7 +154,9 @@ async def _purge_thread_state(ctx: ChatUpdateContext) -> None:
         logger.warning('Could not delete persisted subagents for user %d',
                        ctx.user_id, exc_info=True)
     try:
-        await get_thread_queue(ctx).delete_for_thread(ctx.message_thread_id)
+        from persistence.message_queue import create_message_queue
+        async with create_message_queue() as queue:
+            await queue.delete_for_thread(ctx.message_thread_id)
     except Exception:
         logger.warning('Could not delete queued agent mail for user %d',
                        ctx.user_id, exc_info=True)
@@ -400,9 +401,7 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
         parent=ctx,
         conversation=conversation,
         model=effective_model,
-        inbox=SubagentInbox(
-            get_thread_queue(ctx),
-            address(ctx.user_id, ctx.message_thread_id, sid)),
+        inbox=SubagentInbox(address(ctx.user_id, ctx.message_thread_id, sid)),
     )
     # Persist the initial row before the task exists: a crash during the
     # first round then leaves a resumable (running) record, not a ghost the
@@ -593,7 +592,6 @@ async def restore_subagents(ctx: ChatUpdateContext) -> None:
                 model=str(model) if model is not None else None,
                 status=status,
                 inbox=SubagentInbox(
-                    get_thread_queue(ctx),
                     address(ctx.user_id, ctx.message_thread_id, sid)),
             )
         ctx.thread_data.subagents = subs
