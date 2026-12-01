@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import config
+from agent_inbox import (RUN_END_STATES, SubagentInbox, SubagentMessage,
+                         SubagentStatus)
 from handlers import run_llm as run_llm_mod
 from tool_registry import ToolSurface
 from conversation import Conversation
@@ -329,6 +331,176 @@ class TestToolArgumentJson(unittest.IsolatedAsyncioTestCase):
         tool_messages = [m for m in calls[1]['messages']
                          if m.get('role') == 'tool']
         self.assertIn('Unknown tool', tool_messages[0]['content'])
+
+
+class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
+    # The drain is the durable handoff point: a popped message is written
+    # into the conversation, the conversation is persisted (on_change),
+    # and only then is the durable queue row acknowledged. A failure at
+    # any point before the acknowledge must leave the row in place so the
+    # message is redelivered instead of lost.
+
+    def _inbox(self, message):
+        inbox = SubagentInbox()
+        inbox.put_nowait(message)
+        return inbox
+
+    async def test_drain_order_persist_before_acknowledge(self):
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = self._inbox(message)
+        conversation = Conversation([])
+        order: list = []
+
+        async def on_change(conversation):
+            order.append('persist')
+
+        async def acknowledge(msg):
+            order.append('ack')
+
+        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        drained = await run_llm_mod._drain_inbox(
+            conversation, inbox, on_change=on_change)
+        self.assertEqual(drained, 1)
+        # add_inbox_message -> persist -> acknowledge, in that order.
+        self.assertEqual(order, ['persist', 'ack'])
+        self.assertTrue(inbox.empty())
+        users = [m for m in conversation.messages if m['role'] == 'user']
+        self.assertEqual(len(users), 1)
+        self.assertEqual(users[0]['content'], message.format())
+        self.assertEqual(users[0]['custom']['inbox_message_id'],
+                         message.queue_id)
+
+    async def test_memory_only_send_stamps_a_local_id(self):
+        inbox = SubagentInbox()
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='r')
+        await inbox.send(message)
+        queue_id = message.queue_id
+        assert queue_id is not None
+        self.assertLess(queue_id, 0,
+                        'memory-only ids must not collide with sqlite ids')
+
+    async def test_already_delivered_message_is_dropped_without_a_turn(self):
+        # A redelivery (row survived a crash after the save) is
+        # recognized by queue id and dropped: acknowledge only, no
+        # on_change, no duplicate turn.
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = SubagentInbox()
+        await inbox.send(message)
+        conversation = Conversation([])
+        queue_id = message.queue_id
+        assert queue_id is not None
+        conversation.add_inbox_message(queue_id, 'the report')
+        on_change = unittest.mock.AsyncMock()
+        acknowledged: list = []
+
+        async def acknowledge(msg):
+            acknowledged.append(msg)
+
+        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        drained = await run_llm_mod._drain_inbox(
+            conversation, inbox, on_change=on_change)
+        self.assertEqual(drained, 0)
+        self.assertEqual(acknowledged, [message])
+        on_change.assert_not_awaited()
+        # No duplicate turn: only the pre-existing one.
+        self.assertEqual(
+            len([m for m in conversation.messages if m['role'] == 'user']), 1)
+
+    async def test_on_change_raising_skips_the_acknowledge(self):
+        # The hook failing (e.g. the DB write) must NOT consume the
+        # message: the durable row survives so recover() redelivers it.
+        message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
+                                  description='T', result='boom report')
+        inbox = self._inbox(message)
+        conversation = Conversation([])
+
+        async def on_change(conversation):
+            raise RuntimeError('db down')
+
+        acknowledged: list = []
+
+        async def acknowledge(msg):
+            acknowledged.append(msg)
+
+        inbox.acknowledge = acknowledge  # type: ignore[method-assign]
+        with self.assertRaises(RuntimeError):
+            await run_llm_mod._drain_inbox(conversation, inbox,
+                                           on_change=on_change)
+        self.assertEqual(acknowledged, [])
+        # The turn was staged (it is in the conversation being saved) but
+        # the message was not consumed durably.
+        users = [m for m in conversation.messages if m['role'] == 'user']
+        self.assertEqual(len(users), 1)
+
+    async def test_receipt_ids_attach_before_the_save(self):
+        # The Telegram receipt is posted before on_change, so the saved
+        # conversation already carries the post's ids for /undo.
+        ctx = mock_ctx(settings=SimpleNamespace(
+            show_tool_output=True, model='m', temperature=1.0, top_p=0.95,
+            thinking_keep=False), conversation=[])
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = self._inbox(message)
+        saved: list = []
+
+        async def on_change(conversation):
+            saved.append(list(conversation.messages))
+
+        async def fake_collapsible(title, body):
+            return [77]
+
+        ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
+        await run_llm_mod._drain_inbox(ctx.conversation, inbox,
+                                       chat=ctx, on_change=on_change)
+        self.assertEqual(saved, [list(ctx.conversation.messages)])
+        users = [m for m in ctx.conversation.messages if m['role'] == 'user']
+        self.assertEqual(users[0]['custom']['telegram_message_ids'], [77])
+
+    async def test_end_state_receipt_summary_uses_run_end_states(self):
+        # IDLE ends the run (resumable) and names the state in the
+        # receipt; a still-running progress report does not.
+        idle = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                               description='T', result='done')
+        running = SubagentMessage(id='abc', state=SubagentStatus.RUNNING,
+                                  description='T', result='working')
+        self.assertIn('idle', run_llm_mod._receipt_summary(idle))
+        self.assertNotIn('running', run_llm_mod._receipt_summary(running))
+        # The deprecated TERMINAL_STATES alias is gone; run_llm speaks in
+        # RUN_END_STATES.
+        import agent_inbox
+        self.assertFalse(hasattr(agent_inbox, 'TERMINAL_STATES'))
+        self.assertIn(idle.state, RUN_END_STATES)
+
+    async def test_on_change_runs_after_tool_dispatch(self):
+        # The hook fires once per tool round, after the calls and their
+        # results are in history, so a crash before the next completion
+        # request cannot lose the round.
+        calls: list = []
+        streams = [
+            [_tool_chunk('web_search', '{"query": "cheese"}')],
+            [_chunk('done')],
+        ]
+        rounds: list = []
+
+        async def on_change(conversation):
+            rounds.append([m.get('role') for m in conversation.messages])
+
+        tool_defs = [{"type": "function",
+                      "function": {"name": "web_search", "parameters": {}}}]
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                _fake_client_calls(calls, streams)):
+            result = await run_llm_mod.run_llm(
+                mock_ctx(settings=SETTINGS, conversation=[]),
+                tools=ToolSurface(definitions=tool_defs, functions={}),
+                on_change=on_change)
+        self.assertEqual(result, 'done')
+        self.assertEqual(len(calls), 2)
+        # One save per tool round, taken after the tool results landed.
+        self.assertEqual(rounds, [['assistant', 'tool']])
 
 
 class _FakeStatusError(Exception):
