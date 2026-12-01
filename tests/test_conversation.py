@@ -88,6 +88,43 @@ class TestTelegramIds(unittest.TestCase):
                          {'telegram_message_ids': [42]})
 
 
+class TestInboxMessages(unittest.TestCase):
+    """Agent-inbox mail injected as a user turn: model-visible like any
+    user turn, but tagged and tracked so a redelivery is recognisable."""
+
+    def test_add_inbox_message_appends_a_tagged_user_turn(self):
+        conversation = Conversation()
+        message = conversation.add_inbox_message(7, 'subagent report')
+        self.assertIs(conversation.messages[-1], message)
+        self.assertEqual(message['role'], 'user')
+        self.assertEqual(message['content'], 'subagent report')
+        self.assertEqual(message.message_type,
+                         ConversationMessageType.AGENT_MESSAGE)
+        self.assertEqual(message[CUSTOM]['inbox_message_id'], 7)
+
+    def test_contains_inbox_message_matches_only_the_tagged_turn(self):
+        conversation = Conversation()
+        conversation.add_inbox_message(7, 'subagent report')
+        self.assertTrue(conversation.contains_inbox_message(7))
+        self.assertFalse(conversation.contains_inbox_message(8))
+        # Same text, no inbox id: not the same delivery.
+        conversation.add_user('subagent report')
+        self.assertFalse(conversation.contains_inbox_message(9))
+        self.assertTrue(conversation.contains_inbox_message(7))
+
+    def test_empty_conversation_contains_no_inbox_message(self):
+        self.assertFalse(Conversation().contains_inbox_message(7))
+
+    def test_to_openai_strips_the_inbox_metadata(self):
+        conversation = Conversation()
+        conversation.add_inbox_message(7, 'subagent report')
+        sent = conversation.to_openai()
+        self.assertEqual(sent,
+                         [{'role': 'user', 'content': 'subagent report'}])
+        self.assertNotIn('inbox_message_id', repr(sent))
+        self.assertNotIn(CUSTOM, sent[0])
+
+
 class TestConversationHelpers(unittest.TestCase):
 
     def test_add_returns_the_message(self):
