@@ -157,8 +157,8 @@ async def save_conversation(user_id: int, thread_id: int | None,
     """Persist the conversation under the thread's row.
 
     The single save point is the generation worker (which covers every
-    queued unit of work); the few direct mutations (/start reset, ambient
-    group chatter) save explicitly at their call site."""
+    queued unit of work); the few direct mutations (/start reset)
+    save explicitly at their call site."""
     payload = json.dumps({'id': conversation.id,
                           'messages': _prune_inline_images(
                               list(conversation.messages))})

@@ -104,7 +104,7 @@ def submit_generation(ctx, content: str | None = None,
     wait for the reply to be sent.
 
     `content` is the user turn, already formatted for the conversation
-    (mention-stripped, sender-prefixed in groups); None submits a bare
+    (sender-prefixed in groups); None submits a bare
     generation with no new user turn (e.g. /regenerate). Added to the
     conversation when the item's turn to run comes up: a queued message
     for another chat doesn't end up in the wrong history at the wrong
