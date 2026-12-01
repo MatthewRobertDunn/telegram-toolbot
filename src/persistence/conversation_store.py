@@ -110,6 +110,23 @@ class ConversationStore(AsyncSQLiteStore):
             (status, user_id, thread_id, subagent_id))
         await db.commit()
 
+    async def delete_thread_subagents(self, user_id: int,
+                                      thread_id: int | None) -> int:
+        """Delete every subagent row of one thread (main row untouched).
+
+        Used by /start: the user asked for a fresh conversation, so the
+        persisted subagent records must not be restored by the next
+        thread init. Returns the number of rows deleted.
+        """
+        db = await self._ready()
+        cursor = await db.execute(
+            'DELETE FROM conversations '
+            'WHERE user_id = ? AND thread_id IS ? '
+            'AND subagent_id IS NOT NULL',
+            (user_id, thread_id))
+        await db.commit()
+        return cursor.rowcount
+
     async def purge_stale_subagents(self, max_age_days: int) -> int:
         """Delete idle/failed subagent rows older than the cutoff.
 
@@ -221,6 +238,13 @@ async def load_subagent_rows(user_id: int, thread_id: int | None,
     """Subagent conversation rows for a thread, newest-first."""
     async with create_conversation_store() as store:
         return await store.load_subagent_rows(user_id, thread_id, limit)
+
+
+async def delete_thread_subagents(user_id: int,
+                                  thread_id: int | None) -> int:
+    """Delete this thread's subagent rows (the main row is kept)."""
+    async with create_conversation_store() as store:
+        return await store.delete_thread_subagents(user_id, thread_id)
 
 
 async def update_subagent_status(user_id: int, thread_id: int | None,

@@ -146,6 +146,21 @@ class MessageQueue:
             'DELETE FROM message_queue WHERE id = ?', (message_id,))
         await db.commit()
 
+    async def delete_for_thread(self, thread_id: int | None) -> int:
+        """Delete every queued message addressed to one thread.
+
+        Subagent-inbox addresses are ``{user}.{thread}.{agent}`` (see
+        ``agent_inbox.address``), so the thread segment is matched with a
+        ``%.{thread_id}.%`` pattern. The dots on both sides keep thread 5
+        from also matching thread 15. Returns the number of rows deleted.
+        """
+        db = await self._ready()
+        cursor = await db.execute(
+            "DELETE FROM message_queue WHERE to_addr LIKE ?",
+            (f'%.{thread_id}.%',))
+        await db.commit()
+        return cursor.rowcount
+
     async def purge_older_than(self, days: int) -> int:
         """Delete rows created more than ``days`` days ago; return how
         many were deleted.
