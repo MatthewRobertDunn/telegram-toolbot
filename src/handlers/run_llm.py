@@ -130,28 +130,25 @@ async def _drain_inbox(conversation: Conversation,
     /undo deletes the post with the turn. Subagent loops pass no chat and
     stay silent.
 
-    Drain-commit-ack ordering: popping the message from the in-memory
-    queue and appending the turn happen with no await in between, so
-    asyncio can only cancel at an await and the delivery is either fully
-    committed with the message consumed, or not consumed at all. Do not
-    add an await between the pop and the append without reordering.
-    Durability then completes in two ordered steps: ``on_change`` persists
-    the conversation (so the turn, including any receipt ids, is on disk
-    *before* the queue row is deleted), and only then ``acknowledge``
-    removes the durable row. If the hook raises, the row survives and the
-    message is redelivered on the next drain; ``contains_inbox_message``
-    makes that redelivery a no-op instead of a duplicate turn.
+    Drain-commit-ack ordering: the queue is sqlite, so ``dequeue`` only
+    peeks the oldest row; the message is consumed when ``acknowledge``
+    deletes it after the turn has been appended and persisted. A crash
+    between those steps redelivers the message, and
+    ``contains_inbox_message`` makes the redelivery a no-op instead of a
+    duplicate turn. ``on_change`` persists the conversation (so the turn,
+    including any receipt ids, is on disk *before* the queue row is
+    deleted), and only then ``acknowledge`` removes the row. If the hook
+    raises, the row survives for the next drain.
     """
     if inbox is None:
         return 0
     drained = 0
     while True:
-        message = inbox.dequeue()
+        message = await inbox.dequeue()
         if message is None:
             break
         queue_id = message.queue_id
-        # send(), recover() and dequeue() all stamp the id before a
-        # message can be drained, so it is never None here.
+        # dequeue() stamps the id from the queue row, so it is never None.
         assert queue_id is not None
         if conversation.contains_inbox_message(queue_id):
             # Already delivered (persisted) in an earlier save: drop the row.

@@ -101,7 +101,9 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
             sent = await subagent_steer(ctx, sid, "steer left")
             self.assertIn("queued", sent)
             record = ctx.thread_data.subagents[sid]
-            queued = await record.inbox.get()
+            assert record.inbox is not None
+            queued = await record.inbox.dequeue()
+            assert queued is not None
             self.assertIn("steer left", queued.result)
 
             stopped = await subagent_stop(ctx, sid)

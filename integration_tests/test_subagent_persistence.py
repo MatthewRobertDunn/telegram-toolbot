@@ -23,7 +23,8 @@ import bootstrap  # noqa: F401 — env, isolated DB guard, next_uid
 from bootstrap import next_uid
 from mocks import create_mock_context
 
-from agent_inbox import SubagentStatus, address, get_main_inbox
+from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
+                         address, get_main_inbox)
 from conversation import Conversation
 from persistence import conversation_store
 from persistence.message_queue import MessageQueue
@@ -129,7 +130,7 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
         assert row is not None
         self.assertEqual(row["status"], "idle")
         # ...the parent was notified through the main inbox...
-        mail = get_main_inbox(self.ctx).dequeue()
+        mail = await get_main_inbox(self.ctx).dequeue()
         assert mail is not None
         self.assertEqual(mail.id, sid)
         self.assertIs(mail.state, SubagentStatus.IDLE)
@@ -180,8 +181,10 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
         queue = MessageQueue()
         try:
             # One undelivered piece of mail for the restored subagent.
-            await queue.send("parent", address(self.uid, None, sid),
-                             "running", "recovered mail")
+            await SubagentInbox(
+                queue, address(self.uid, None, sid)).send(
+                SubagentMessage(id="parent", state=SubagentStatus.RUNNING,
+                                result="recovered mail"))
 
             await restore_subagents(self.ctx)
 
@@ -191,8 +194,10 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
             assert record.conversation is not None
             self.assertEqual(record.conversation.messages[-1]["content"],
                              "half-finished work")
-            # The queued mail was recovered into the record's inbox.
-            mail = record.inbox.dequeue()
+            # The queued mail was already in sqlite, so the restored
+            # inbox reads it without a load step.
+            assert record.inbox is not None
+            mail = await record.inbox.dequeue()
             assert mail is not None
             self.assertEqual(mail.result, "recovered mail")
 

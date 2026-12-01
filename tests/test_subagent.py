@@ -1,6 +1,7 @@
 """Unit tests for background subagents (no network)."""
 
 import asyncio
+import json
 import os
 import sys
 import unittest
@@ -18,6 +19,7 @@ from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
 from chat_update_context import (AgentContext,
                                  ChatUpdateContext)
 from conversation import Conversation, ConversationMessageType
+from fake_message_queue import FakeMessageQueue
 from messaging import Messaging
 from mock_context import mock_ctx
 from persistence import conversation_store
@@ -50,52 +52,26 @@ def _ctx(user_id: int = 997, thread_id: int | None = None):
     # anything that really posts has to be stubbed by the test that cares
     # about it. A private user id keeps subagent rows out of other test
     # modules' way (the suite shares one isolated database). The queue is
-    # the in-memory stub below: real MessageQueue connections run in
-    # non-daemon aiosqlite threads, and tests must not leave those open.
+    # the in-memory fake: real MessageQueue connections run in non-daemon
+    # aiosqlite threads, and tests must not leave those open.
     ctx = mock_ctx(user_id=user_id, message_thread_id=thread_id,
                    settings=SETTINGS, conversation=[],
                    bot=SimpleNamespace(
                        send_chat_action=unittest.mock.AsyncMock()))
-    ctx.thread_data.message_queue = _MemoryQueue()  # type: ignore[assignment]
+    ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
     return ctx
 
 
-class _MemoryQueue:
-    """MessageQueue-shaped in-memory stub for the subagent tests.
+def _record(ctx, sid: str = 'sub1', *, description: str = 'Job',
+            **kwargs) -> SubagentRecord:
+    """A record with an inbox wired to the context's fake queue."""
+    return SubagentRecord(
+        id=sid, description=description, parent=ctx,
+        inbox=SubagentInbox(
+            get_thread_queue(ctx),
+            address(ctx.user_id, ctx.message_thread_id, sid)),
+        **kwargs)
 
-    Implements just the durable surface the inbox uses (send, drain,
-    acknowledge, delete_for_thread) so unit tests exercise the durable
-    code paths without opening a sqlite connection thread.
-    """
-
-    def __init__(self) -> None:
-        self._next = 0
-        self.rows: list[dict] = []
-
-    async def send(self, from_addr: str, to_addr: str, state: str,
-                   message: str) -> int:
-        self._next += 1
-        self.rows.append({'id': self._next, 'from_addr': from_addr,
-                          'to_addr': to_addr, 'state': state,
-                          'message': message, 'created_date': ''})
-        return self._next
-
-    async def drain(self, to_addr: str) -> list[dict]:
-        return [dict(row) for row in self.rows
-                if row['to_addr'] == to_addr]
-
-    async def acknowledge(self, message_id: int) -> None:
-        self.rows = [row for row in self.rows if row['id'] != message_id]
-
-    async def delete_for_thread(self, thread_id: int | None) -> int:
-        before = len(self.rows)
-        marker = f'.{thread_id}.'
-        self.rows = [row for row in self.rows
-                     if marker not in str(row['to_addr'])]
-        return before - len(self.rows)
-
-    async def close(self) -> None:
-        """No connection to release; matches MessageQueue.close."""
 
 
 def _fake_store(**overrides) -> tuple[Any, SimpleNamespace]:
@@ -139,8 +115,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
     async def test_inbox_messages_land_in_conversation(self):
         ctx = _ctx()
-        inbox = SubagentInbox()
-        inbox.put_nowait(SubagentMessage(
+        inbox = SubagentInbox(get_thread_queue(ctx), address(997, None, '0'))
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='done stuff'))
         captured = {}
@@ -226,8 +202,7 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
     async def test_run_llm_gets_an_isolated_silent_context(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation)
+        record = _record(parent, conversation=conversation)
         captured: dict = {}
 
         async def fake_run_llm(ctx, **kwargs):
@@ -260,8 +235,7 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
 
     async def test_completion_persists_and_notifies_idle(self):
         parent = _ctx()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=Conversation())
+        record = _record(parent, conversation=Conversation())
         store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm',
                                         unittest.mock.AsyncMock(
@@ -281,8 +255,7 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_run_marks_idle_without_payload_save(self):
         parent = _ctx()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=Conversation())
+        record = _record(parent, conversation=Conversation())
 
         async def hanging(*args, **kwargs):
             await asyncio.sleep(60)
@@ -342,8 +315,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
     async def test_mid_run_change_persists_the_running_row(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation)
+        record = _record(parent, conversation=conversation)
         # record.model stays None: the hook must fall back to the run's model.
         captured: dict = {}
 
@@ -377,9 +349,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
     async def test_mid_run_change_keeps_the_record_model(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation,
-                                model='own-m')
+        record = _record(parent, conversation=conversation, model='own-m')
 
         async def fake_run_llm(ctx, **kwargs):
             await kwargs['on_change'](conversation)
@@ -401,8 +371,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
     async def test_completion_saves_idle_and_drops_the_history(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation)
+        record = _record(parent, conversation=conversation)
 
         async def fake_run_llm(ctx, **kwargs):
             await kwargs['on_change'](conversation)
@@ -426,8 +395,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_run_uses_a_status_only_update(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation)
+        record = _record(parent, conversation=conversation)
         started = asyncio.Event()
 
         async def hanging(ctx, **kwargs):
@@ -465,8 +433,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
     async def test_failure_persists_failed_status(self):
         parent = _ctx()
         conversation = Conversation()
-        record = SubagentRecord(id='sub1', description='Job',
-                                parent=parent, conversation=conversation)
+        record = _record(parent, conversation=conversation)
 
         async def boom(ctx, **kwargs):
             await kwargs['on_change'](conversation)
@@ -524,7 +491,8 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
 
             result = await subagent_steer(ctx, sid, 'go left')
             self.assertIn('queued', result)
-            queued = record.inbox.dequeue()
+            assert record.inbox is not None
+            queued = await record.inbox.dequeue()
             assert queued is not None
             self.assertEqual(queued.result, 'go left')
 
@@ -671,11 +639,11 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
             inbox = kwargs.get('inbox')
             if inbox is not None:
                 while True:
-                    try:
-                        message = inbox.get_nowait()
-                    except asyncio.QueueEmpty:
+                    message = await inbox.dequeue()
+                    if message is None:
                         break
                     ctx.conversation.add_user(message.format())
+                    await inbox.acknowledge(message)
             return 'ack'
         return fake_run_llm
 
@@ -695,13 +663,13 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
     async def test_idle_mail_wakes_the_parent_and_drains_it(self):
         from handlers import generation_queue as gq
         ctx = _ctx()
-        get_main_inbox(ctx).put_nowait(SubagentMessage(
+        await get_main_inbox(ctx).send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='done stuff'))
         saver, run, send = await self._patch_generation()
         with saver, run, send:
             await subagent_mod._wakeup_parent(ctx, epoch=0)
-        self.assertTrue(get_main_inbox(ctx).empty())
+        self.assertTrue(await get_main_inbox(ctx).empty())
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertIn('done stuff', users[0]['content'])
 
@@ -719,7 +687,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
                 # The parent is busy: its job is in the worker already.
                 busy = asyncio.ensure_future(gq.submit_task(ctx, blocker))
                 await asyncio.sleep(0)
-                get_main_inbox(ctx).put_nowait(SubagentMessage(
+                await get_main_inbox(ctx).send(SubagentMessage(
                     id='abc', state=SubagentStatus.IDLE, description='T',
                     result='late report'))
                 wakeup = subagent_mod.ensure_parent_wakeup(ctx)
@@ -729,7 +697,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
                 await wakeup
             # The queued wakeup ran after the busy job and drained the
             # mail that arrived mid-job.
-            self.assertTrue(get_main_inbox(ctx).empty())
+            self.assertTrue(await get_main_inbox(ctx).empty())
             users = [m for m in ctx.conversation.messages
                      if m['role'] == 'user']
             self.assertIn('late report', users[0]['content'])
@@ -740,7 +708,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx()
         inbox = get_main_inbox(ctx)
         for i in range(5):
-            inbox.put_nowait(SubagentMessage(
+            await inbox.send(SubagentMessage(
                 id=f's{i}', state=SubagentStatus.IDLE, description='T',
                 result=f'report {i}'))
         saver, run, send = await self._patch_generation()
@@ -750,7 +718,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*wakeups)
         # Every delivery landed exactly once; the redundant wakeups
         # no-oped instead of generating again.
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 5)
 
@@ -771,7 +739,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
 
                 inbox = get_main_inbox(ctx)
                 if scenario == 'drained':
-                    inbox.put_nowait(SubagentMessage(
+                    await inbox.send(SubagentMessage(
                         id='abc', state=SubagentStatus.IDLE,
                         description='T', result='report'))
                 with unittest.mock.patch.object(gq, 'submit_task',
@@ -782,7 +750,9 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
                     if scenario == 'drained':
                         self.assertEqual(len(submitted), 1)
                         # Drain the inbox before the queued job's turn.
-                        inbox.get_nowait()
+                        queued = await inbox.dequeue()
+                        assert queued is not None
+                        await inbox.acknowledge(queued)
                         await submitted[0]()
                         self.assertEqual(len(submitted), 1)
                     else:
@@ -792,7 +762,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
     async def test_stale_epoch_skips_entirely(self):
         from handlers import generation_queue as gq
         ctx = _ctx()
-        get_main_inbox(ctx).put_nowait(SubagentMessage(
+        await get_main_inbox(ctx).send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='old report'))
         submitted: list = []
@@ -812,7 +782,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_all_clears_the_inbox(self):
         ctx = _ctx()
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='report'))
         purge = cancel_all_subagents(ctx)
@@ -825,20 +795,24 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
         # report mail is gone; assert both facts so a no-op clear cannot
         # hide behind get_main_inbox's auto-creation.
         self.assertIsNot(get_main_inbox(ctx), inbox)
-        self.assertTrue(get_main_inbox(ctx).empty())
+        self.assertTrue(await get_main_inbox(ctx).empty())
 
     async def test_late_steer_to_failed_subagent_is_dropped(self):
         ctx = _ctx()
-        record = SubagentRecord(id='abc', description='Job', parent=ctx)
+        record = SubagentRecord(
+            id='abc', description='Job', parent=ctx,
+            inbox=SubagentInbox(
+                get_thread_queue(ctx), address(ctx.user_id, None, 'abc')))
         record.finish(SubagentStatus.FAILED)
         ctx.thread_data.subagents['abc'] = record
         with unittest.mock.patch.object(
                 subagent_mod, 'ensure_parent_wakeup') as wake:
             result = await subagent_steer(ctx, 'abc', 'too late')
         self.assertIn('Error', result)
-        self.assertTrue(record.inbox.empty())
+        assert record.inbox is not None
+        self.assertTrue(await record.inbox.empty())
         wake.assert_not_called()
-        self.assertTrue(get_main_inbox(ctx).empty())
+        self.assertTrue(await get_main_inbox(ctx).empty())
 
 
 class TestInboxCutoff(unittest.IsolatedAsyncioTestCase):
@@ -853,7 +827,7 @@ class TestInboxCutoff(unittest.IsolatedAsyncioTestCase):
         async def fake_create(**kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
-                inbox.put_nowait(SubagentMessage(
+                await inbox.send(SubagentMessage(
                     id='xyz', state=SubagentStatus.IDLE, description='T',
                     result='done stuff'))
 
@@ -869,7 +843,8 @@ class TestInboxCutoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(result, 'reply 1')
         # Still queued: the next turn's top-of-loop drain picks it up.
-        pending = inbox.get_nowait()
+        pending = await inbox.dequeue()
+        assert pending is not None
         self.assertEqual(pending.result, 'done stuff')
 
 
@@ -1083,8 +1058,8 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
             show_tool_output=show_tool_output, model='m',
             temperature=1.0, top_p=0.95)
         conversation = Conversation()
-        inbox = SubagentInbox()
-        inbox.put_nowait(message)
+        inbox = SubagentInbox(get_thread_queue(ctx), address(997, None, '0'))
+        await inbox.send(message)
         send = unittest.mock.AsyncMock(return_value=[9])
         ctx.messaging.send_collapsible = send
         drained = await run_llm_mod._drain_inbox(
@@ -1152,11 +1127,6 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Subagent **abc** *Job*', summary)
         self.assertNotIn('— running', summary)
 
-    async def test_rejects_unstructured_puts(self):
-        inbox = SubagentInbox()
-        with self.assertRaises(TypeError):
-            inbox.put_nowait('just a string')  # type: ignore[arg-type]
-
     async def test_silent_when_receipt_disabled(self):
         # Two independent gates suppress the receipt (and leave the turn
         # unlinked): the subagent path never announces, or tool output is
@@ -1205,7 +1175,10 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
     async def test_steer_idle_reloads_and_resumes(self):
         ctx = _ctx(user_id=971)
         record = SubagentRecord(id='abc', description='Job', parent=ctx,
-                                model='m1', status=SubagentStatus.IDLE)
+                                model='m1', status=SubagentStatus.IDLE,
+                                inbox=SubagentInbox(
+                                    get_thread_queue(ctx),
+                                    address(ctx.user_id, None, 'abc')))
         record.started_at = 0.0
         record.ended_at = 5.0
         record.notified = True
@@ -1234,7 +1207,8 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
                                                          'abc')
         self.assertEqual(ran['model'], 'm1')
         self.assertIs(ran['conversation'], reloaded)
-        queued = record.inbox.dequeue()
+        assert record.inbox is not None
+        queued = await record.inbox.dequeue()
         assert queued is not None
         self.assertIs(queued.state, SubagentStatus.STEER)
         self.assertEqual(queued.result, 'continue please')
@@ -1244,7 +1218,10 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
         conversation = Conversation([{'role': 'user', 'content': 'go'}])
         record = SubagentRecord(id='abc', description='Job', parent=ctx,
                                 conversation=conversation,
-                                status=SubagentStatus.IDLE)
+                                status=SubagentStatus.IDLE,
+                                inbox=SubagentInbox(
+                                    get_thread_queue(ctx),
+                                    address(ctx.user_id, None, 'abc')))
         ctx.thread_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
 
@@ -1262,7 +1239,10 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
     async def test_steer_idle_without_saved_conversation_errors(self):
         ctx = _ctx(user_id=973)
         record = SubagentRecord(id='abc', description='Job', parent=ctx,
-                                status=SubagentStatus.IDLE)
+                                status=SubagentStatus.IDLE,
+                                inbox=SubagentInbox(
+                                    get_thread_queue(ctx),
+                                    address(ctx.user_id, None, 'abc')))
         ctx.thread_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
         with store_patch, unittest.mock.patch.object(
@@ -1273,57 +1253,67 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Error', result)
         self.assertIs(record.status, SubagentStatus.IDLE)
         self.assertIsNone(record.task)
-        self.assertTrue(record.inbox.empty())
+        assert record.inbox is not None
+        self.assertTrue(await record.inbox.empty())
 
 
-class TestDurableInbox(unittest.IsolatedAsyncioTestCase):
-    # Durable inboxes persist every send and replay pending mail on
-    # recover; memory-only inboxes keep the same shapes without sqlite.
+class TestInboxOverQueue(unittest.IsolatedAsyncioTestCase):
+    # The inbox is a thin wrapper over MessageQueue: one row per message,
+    # payload is the whole serialised message, and a row survives until
+    # acknowledged.
 
-    async def test_send_persists_and_recover_reloads(self):
+    async def test_send_and_dequeue_round_trip(self):
         addr = address(995, 7, 'abc')
-        async with MessageQueue() as queue:
-            inbox = SubagentInbox(queue, addr)
-            self.assertTrue(inbox.durable)
-            message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
-                                      description='T', result='done')
-            await inbox.send(message)
-            assert message.queue_id is not None
-            self.assertGreater(message.queue_id, 0)
-
-            other = SubagentInbox(queue, addr)
-            await other.recover()
-            recovered = other.dequeue()
-            assert recovered is not None
-            self.assertEqual(recovered.id, 'abc')
-            self.assertIs(recovered.state, SubagentStatus.IDLE)
-            self.assertEqual(recovered.result, 'done')
-            self.assertEqual(recovered.queue_id, message.queue_id)
-
-            # Acknowledging deletes the row, so nothing is replayed twice.
-            await other.acknowledge(recovered)
-            third = SubagentInbox(queue, addr)
-            await third.recover()
-            self.assertTrue(third.empty())
-
-    async def test_memory_only_send_uses_local_ids(self):
-        inbox = SubagentInbox()
-        self.assertFalse(inbox.durable)
-        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE)
+        queue = FakeMessageQueue()
+        inbox = SubagentInbox(queue, addr)
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='done')
         await inbox.send(message)
         assert message.queue_id is not None
-        self.assertLess(message.queue_id, 0)
-        self.assertEqual(inbox.dequeue(), message)
-        await inbox.acknowledge(message)  # nothing durable: a no-op
-        await inbox.recover()  # memory-only: a no-op
-        self.assertTrue(inbox.empty())
+        self.assertGreater(message.queue_id, 0)
 
-    async def test_dequeue_is_none_when_empty(self):
-        self.assertIsNone(SubagentInbox().dequeue())
+        # A second wrapper over the same queue sees the queued row.
+        other = SubagentInbox(queue, addr)
+        self.assertFalse(await other.empty())
+        recovered = await other.dequeue()
+        assert recovered is not None
+        self.assertEqual(recovered.id, 'abc')
+        self.assertIs(recovered.state, SubagentStatus.IDLE)
+        self.assertEqual(recovered.description, 'T')
+        self.assertEqual(recovered.result, 'done')
+        self.assertEqual(recovered.queue_id, message.queue_id)
 
-    async def test_send_rejects_unstructured_messages(self):
-        with self.assertRaises(TypeError):
-            await SubagentInbox().send('nope')  # type: ignore[arg-type]
+        # Acknowledging deletes the row, so nothing is replayed twice.
+        await other.acknowledge(recovered)
+        third = SubagentInbox(queue, addr)
+        self.assertTrue(await third.empty())
+        self.assertIsNone(await third.dequeue())
+
+    async def test_json_round_trip_preserves_fields(self):
+        message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
+                                  description='Job', result='boom')
+        raw = message.to_json()
+        self.assertNotIn('queue_id', json.loads(raw))
+        recovered = SubagentMessage.from_json(raw, queue_id=42)
+        self.assertEqual(recovered.id, 'abc')
+        self.assertIs(recovered.state, SubagentStatus.FAILED)
+        self.assertEqual(recovered.description, 'Job')
+        self.assertEqual(recovered.result, 'boom')
+        self.assertEqual(recovered.queue_id, 42)
+
+    async def test_dequeue_is_none_when_peek_returns_none(self):
+        queue = unittest.mock.AsyncMock(spec=MessageQueue)
+        queue.peek.return_value = None
+        inbox = SubagentInbox(queue, 'addr')
+        self.assertIsNone(await inbox.dequeue())
+        self.assertTrue(await inbox.empty())
+
+    async def test_acknowledge_is_a_noop_without_a_queue_id(self):
+        queue = unittest.mock.AsyncMock(spec=MessageQueue)
+        inbox = SubagentInbox(queue, 'addr')
+        await inbox.acknowledge(
+            SubagentMessage(id='abc', state=SubagentStatus.IDLE))
+        queue.acknowledge.assert_not_awaited()
 
     def test_address_format(self):
         self.assertEqual(address(1, 2, 'abc'), '1.2.abc')
@@ -1370,7 +1360,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
         running_conversation = running.conversation
         assert running_conversation is not None
         self.assertEqual(running_conversation.messages[-1]['content'], 'go')
-        self.assertTrue(running.inbox.durable)
+        self.assertTrue(running.inbox is not None)
         self.assertIs(idle.status, SubagentStatus.IDLE)
         self.assertIsNone(idle.conversation)
         self.assertEqual(idle.model, 'm2')
@@ -1385,20 +1375,25 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
             description='Idle one')
         ctx = _ctx(user_id=self.user_id)
         queue = get_thread_queue(ctx)
-        await queue.send('idle1', address(self.user_id, None, 'idle1'),
-                         'idle', 'queued note')
-        await queue.send('parent', address(self.user_id, None, '0'),
-                         'idle', 'main note')
+        await SubagentInbox(queue, address(self.user_id, None, 'idle1')).send(
+            SubagentMessage(id='idle1', state=SubagentStatus.IDLE,
+                            description='Idle one', result='queued note'))
+        await SubagentInbox(queue, address(self.user_id, None, '0')).send(
+            SubagentMessage(id='parent', state=SubagentStatus.IDLE,
+                            result='main note'))
         await restore_subagents(ctx)
 
-        note = ctx.thread_data.subagents['idle1'].inbox.dequeue()
+        record = ctx.thread_data.subagents['idle1']
+        assert record.inbox is not None
+        note = await record.inbox.dequeue()
         assert note is not None
         self.assertEqual(note.id, 'idle1')
         self.assertIs(note.state, SubagentStatus.IDLE)
+        self.assertEqual(note.description, 'Idle one')
         self.assertEqual(note.result, 'queued note')
         assert note.queue_id is not None
         self.assertGreater(note.queue_id, 0)
-        main = get_main_inbox(ctx).dequeue()
+        main = await get_main_inbox(ctx).dequeue()
         assert main is not None
         self.assertEqual(main.result, 'main note')
 
@@ -1429,15 +1424,14 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(asyncio.sleep(60))
         record.task = task
         ctx.thread_data.subagents = {'abc': record}
+        queue = ctx.thread_data.message_queue
+        assert isinstance(queue, FakeMessageQueue)
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='report'))
-        queue_stub = SimpleNamespace(
-            delete_for_thread=unittest.mock.AsyncMock(return_value=1))
         store_patch, store = _fake_store()
-        with store_patch, unittest.mock.patch.object(
-                subagent_mod, 'get_thread_queue', lambda _ctx: queue_stub):
+        with store_patch:
             purge = cancel_all_subagents(ctx)
             self.assertTrue(record.notified)
             self.assertEqual(ctx.thread_data.subagents, {})
@@ -1446,10 +1440,12 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertIsNot(get_main_inbox(ctx), inbox)
-        self.assertTrue(get_main_inbox(ctx).empty())
+        # The purge deleted this thread's queued mail, so a fresh inbox
+        # sees nothing from the reset conversation.
+        self.assertTrue(await get_main_inbox(ctx).empty())
+        self.assertEqual(queue.rows, [])
         store.delete_thread_subagents.assert_awaited_once_with(
             ctx.user_id, None)
-        queue_stub.delete_for_thread.assert_awaited_once_with(None)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from conversation import CUSTOM, Conversation
 from agent_inbox import SubagentInbox, SubagentMessage, SubagentStatus, \
     get_main_inbox
+from fake_message_queue import FakeMessageQueue
 from handlers import generation_queue as gq
 from persistence import conversation_store
 from messaging import Messaging, _split_at_linebreak
@@ -457,14 +458,15 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
+        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         conversation = ctx.conversation
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='the report'))
         # The drain (what run_llm does at the top of every iteration)...
         await run_llm_mod._drain_inbox(conversation, inbox)
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         # ...then a /stop cancels the run: the committed turn survives.
         users = [m for m in conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 1)
@@ -480,8 +482,9 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
+        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
@@ -492,7 +495,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         # Not lost: the message stays queued for the next turn.
-        self.assertFalse(inbox.empty())
+        self.assertFalse(await inbox.empty())
         self.assertEqual([m for m in ctx.conversation.messages
                           if m['role'] == 'user'], [])
         with mock.patch.object(
@@ -502,7 +505,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                         create=_create_ok_stream)))):
             result = await run_llm_mod.run_llm(ctx, inbox=inbox)
         self.assertEqual(result, 'ok')
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         self.assertIn('queued report',
                       [m['content'] for m in ctx.conversation.messages
                        if m['role'] == 'user'][0])
@@ -514,8 +517,9 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         from handlers import run_llm as run_llm_mod
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
+        ctx.thread_data.message_queue = FakeMessageQueue()  # type: ignore[assignment]
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
+        await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
@@ -528,7 +532,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                         create=cancelled_create)))):
             with self.assertRaises(asyncio.CancelledError):
                 await run_llm_mod.run_llm(ctx, inbox=inbox)
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 1)
         self.assertIn('queued report', users[0]['content'])

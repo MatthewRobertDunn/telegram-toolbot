@@ -14,10 +14,11 @@ A subagent's state outlives its task:
 * ``failed``  - the run raised; the record is kept for inspection only.
 
 The initial conversation and every final one are written to
-``persistence.conversation_store``, and inbox mail goes through a durable
-``SubagentInbox`` when the thread has a ``MessageQueue``. On thread init
-``restore_subagents`` rebuilds the records, reloads queued mail and
-resumes ``running`` rows, so a restart loses no work.
+``persistence.conversation_store``, and inbox mail goes through a
+``SubagentInbox``, a thin wrapper over the thread's sqlite
+``MessageQueue``. On thread init ``restore_subagents`` rebuilds the
+records and resumes ``running`` rows; queued mail needs no load step, so
+a restart loses no work.
 
 All cross-agent delivery is queue-mediated and drained only at the top of
 an agent loop iteration, so an injected message can never split an
@@ -76,7 +77,7 @@ class SubagentRecord:
     # The model this subagent runs with (also persisted with the row), so
     # a resumed run uses the same model as the original one.
     model: str | None = None
-    inbox: SubagentInbox = field(default_factory=SubagentInbox)
+    inbox: SubagentInbox | None = None
     task: asyncio.Task | None = None
     status: SubagentStatus = SubagentStatus.RUNNING
     result: str | None = None
@@ -203,17 +204,17 @@ async def _wakeup_parent(ctx: ChatUpdateContext, epoch: int) -> None:
     # its own import time, so a top-level import here would be circular.
     from handlers.generation_queue import generate_response, submit_task
 
-    def mail_pending() -> bool:
+    async def mail_pending() -> bool:
         return (conversation_epoch(ctx) == epoch
-                and not get_main_inbox(ctx).empty())
+                and not await get_main_inbox(ctx).empty())
 
     # Cheap no-op first: with nothing to deliver no job is enqueued. Re-checked
     # inside the job, because the mail can be drained in between.
-    if not mail_pending():
+    if not await mail_pending():
         return
 
     async def wakeup_job() -> None:
-        if not mail_pending():
+        if not await mail_pending():
             return
         await generate_response(ctx, content=None)
 
@@ -254,6 +255,8 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
             model=record.model if record.model is not None else model)
 
     token = _current_subagent.set(record)
+    inbox = record.inbox
+    assert inbox is not None
     try:
         # Yield once before doing any work, so a stop that lands right
         # after subagent_start is delivered inside this try block (and so
@@ -265,7 +268,7 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
             model=model,
             conversation=conversation,
             tools=surface_for(SUBAGENT),
-            inbox=record.inbox,
+            inbox=inbox,
             on_change=on_change,
             stream_drafts=False,
             announce_tools=False,
@@ -502,9 +505,11 @@ async def subagent_steer(ctx: ChatUpdateContext, id: str,
         return f"Error: subagent {id} is {record.status}, cannot message it."
     # Send before starting the task: the resumed run drains its inbox at the
     # top of the first iteration, so this message is the first thing it sees.
-    await record.inbox.send(SubagentMessage(id=PARENT_ID,
-                                            state=SubagentStatus.STEER,
-                                            result=message))
+    inbox = record.inbox
+    assert inbox is not None
+    await inbox.send(SubagentMessage(id=PARENT_ID,
+                                     state=SubagentStatus.STEER,
+                                     result=message))
     if resuming:
         record.task = asyncio.create_task(
             _run_subagent(ctx, record, model=record.model))
@@ -555,7 +560,8 @@ async def restore_subagents(ctx: ChatUpdateContext) -> None:
     conversation is loaded. Idle/failed records come back without their
     payload; running rows reload their conversation and are resumed, so a
     process restart continues the work instead of losing it. Queued mail
-    is reloaded for the main inbox and for every record.
+    needs no load step: the inbox reads sqlite directly, so whatever was
+    still queued is available to the next drain.
     """
     if ctx.thread_data.subagents_restored:
         return
@@ -591,12 +597,6 @@ async def restore_subagents(ctx: ChatUpdateContext) -> None:
                     address(ctx.user_id, ctx.message_thread_id, sid)),
             )
         ctx.thread_data.subagents = subs
-        await get_main_inbox(ctx).recover()
-        for record in subs.values():
-            await record.inbox.recover()
-        # Release the connection after recovery: an idle thread should not
-        # hold an open handle (the queue reconnects on the next delivery).
-        await get_thread_queue(ctx).close()
         for record in subs.values():
             if record.status is not SubagentStatus.RUNNING:
                 continue

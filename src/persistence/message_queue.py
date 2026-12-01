@@ -1,11 +1,12 @@
 """Durable, SQLite-backed message queue.
 
-A generic FIFO queue for messages addressed to a recipient: a producer
-``send``s a row, a consumer ``peek``s the oldest one, processes it and
-``acknowledge``s it. Rows live in their own ``message_queue`` table in the
-shared database, so queued work survives a process restart.
+A generic FIFO queue for opaque payloads addressed to a recipient: a
+producer ``send``s a row, a consumer ``peek``s the oldest one, processes
+it and ``acknowledge``s it. Rows live in their own ``message_queue`` table
+in the shared database, so queued work survives a process restart. The
+queue never parses the payload - callers own its encoding.
 
-Both addresses are opaque strings - the queue never parses them. A
+Both addresses are opaque strings too - the queue never parses them. A
 thread-scoped recipient (for example ``telegram:123:thread:7``) simply
 encodes its thread in ``to_addr``; that is why there is no ``thread_id``
 column.
@@ -47,8 +48,7 @@ CREATE TABLE IF NOT EXISTS message_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     from_addr TEXT NOT NULL,
     to_addr TEXT NOT NULL,
-    state TEXT NOT NULL,
-    message TEXT NOT NULL,
+    payload TEXT NOT NULL,
     created_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_message_queue_to_addr
@@ -60,7 +60,7 @@ _TABLE = 'message_queue'
 
 # Column order is the order peek/drain rows come back in and therefore
 # the key order of the returned dicts.
-_COLUMNS = 'id, from_addr, to_addr, state, message, created_date'
+_COLUMNS = 'id, from_addr, to_addr, payload, created_date'
 
 
 class MessageQueue:
@@ -135,31 +135,30 @@ class MessageQueue:
     async def close(self) -> None:
         """No-op, kept for API compatibility.
 
-        Every operation already closes its own connection (so there is
-        never a worker thread left to stop), but callers such as
-        ``SubagentInbox`` and ``restore_subagents`` close a cached queue
-        when they are done with it. Idempotent, and the queue stays
-        usable afterwards.
+        Every operation already closes its own connection, so there is
+        never a worker thread left to stop. Idempotent, and the queue
+        stays usable afterwards.
         """
         return None
 
-    async def send(self, from_addr: str, to_addr: str, state: str,
-                   message: str) -> int:
-        """Append one message and return its id."""
+    async def send(self, from_addr: str, to_addr: str, payload: str) -> int:
+        """Append one payload and return its row id."""
         async with self._cursor() as db:
             cursor = await db.execute(
-                'INSERT INTO message_queue '
-                '(from_addr, to_addr, state, message) '
-                'VALUES (?, ?, ?, ?)',
-                (from_addr, to_addr, state, message))
+                'INSERT INTO message_queue (from_addr, to_addr, payload) '
+                'VALUES (?, ?, ?)',
+                (from_addr, to_addr, payload))
             await db.commit()
             message_id = cursor.lastrowid
             assert message_id is not None
             return message_id
 
     async def peek(self, to_addr: str) -> dict[str, object] | None:
-        """The oldest message for ``to_addr``, or None when there is
-        none. Does not remove it."""
+        """The oldest row for ``to_addr``, or None when there is none.
+
+        Keys are ``id, from_addr, to_addr, payload, created_date``. Does
+        not remove the row.
+        """
         async with self._cursor() as db:
             cursor = await db.execute(
                 f'SELECT {_COLUMNS} FROM message_queue '
@@ -169,7 +168,7 @@ class MessageQueue:
             return dict(row) if row is not None else None
 
     async def drain(self, to_addr: str) -> list[dict[str, object]]:
-        """Every message for ``to_addr``, oldest first.
+        """Every row for ``to_addr``, oldest first.
 
         Read-only: the rows stay queued until ``acknowledge`` deletes
         them individually.
