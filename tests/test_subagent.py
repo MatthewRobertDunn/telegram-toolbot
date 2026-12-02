@@ -1061,9 +1061,9 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         await inbox.send(message)
         send = unittest.mock.AsyncMock(return_value=[9])
         ctx.messaging.send_collapsible = send
-        drained = await run_llm_mod._drain_inbox(
+        await run_llm_mod._drain_inbox(
             conversation, inbox, ctx if announce else None)
-        return drained, conversation, send
+        return conversation, send
 
     @staticmethod
     def _report(result='report'):
@@ -1071,9 +1071,9 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
                                description='Job', result=result)
 
     async def test_receipt_posted_and_linked(self):
-        drained, conversation, send = await self._drain(
+        conversation, send = await self._drain(
             self._report(), True)
-        self.assertEqual(drained, 1)
+
         send.assert_awaited_once()
         summary, body = send.call_args.args[0], send.call_args.args[1]
         # Collapsible receipt: summary names sender + state, body is full.
@@ -1089,9 +1089,9 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored, [9])
 
     async def test_receipt_carries_full_result(self):
-        drained, conversation, send = await self._drain(
+        conversation, send = await self._drain(
             self._report('x' * 2000), True)
-        self.assertEqual(drained, 1)
+
         send.assert_awaited_once()
         body = send.call_args.args[1]
         # No truncation: the details block collapses the full report.
@@ -1100,28 +1100,28 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         self.assertIn('x' * 2000, conversation.messages[-1]['content'])
 
     async def test_receipt_empty_body_falls_back_to_state(self):
-        drained, conversation, send = await self._drain(
+        conversation, send = await self._drain(
             SubagentMessage(id='abc', state=SubagentStatus.FAILED,
                             description='Job'), True)
-        self.assertEqual(drained, 1)
+
         summary, body = send.call_args.args[0], send.call_args.args[1]
         self.assertIn('failed', summary)
         self.assertEqual(body, '(failed)')
 
     async def test_receipt_parent_note_summary(self):
-        drained, conversation, send = await self._drain(
+        conversation, send = await self._drain(
             SubagentMessage(id='parent', state=SubagentStatus.RUNNING,
                             result='note'), True)
-        self.assertEqual(drained, 1)
+
         summary, body = send.call_args.args[0], send.call_args.args[1]
         self.assertEqual(summary, 'Parent note')
         self.assertEqual(body, 'note')
 
     async def test_receipt_running_omits_state_suffix(self):
-        drained, conversation, send = await self._drain(
+        conversation, send = await self._drain(
             SubagentMessage(id='abc', state=SubagentStatus.RUNNING,
                             description='Job', result='halfway'), True)
-        self.assertEqual(drained, 1)
+
         summary = send.call_args.args[0]
         self.assertIn('Subagent **abc** *Job*', summary)
         self.assertNotIn('— running', summary)
@@ -1133,10 +1133,10 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         for announce, show_tool_output in ((False, True), (True, False)):
             with self.subTest(announce=announce,
                               show_tool_output=show_tool_output):
-                drained, conversation, send = await self._drain(
+                conversation, send = await self._drain(
                     self._report('x'), announce,
                     show_tool_output=show_tool_output)
-                self.assertEqual(drained, 1)
+        
                 send.assert_not_awaited()
                 stored = (conversation.messages[-1].get('custom') or {}).get(
                     'telegram_message_ids')

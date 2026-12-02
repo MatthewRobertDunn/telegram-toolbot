@@ -365,9 +365,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             await original_acknowledge(self_q, message_id)
 
         with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
-            drained = await run_llm_mod._drain_inbox(
+            await run_llm_mod._drain_inbox(
                 conversation, inbox, on_change=on_change)
-        self.assertEqual(drained, 1)
         # add_inbox_message -> persist -> acknowledge, in that order.
         self.assertEqual(order, ['persist', 'ack'])
         self.assertTrue(await inbox.empty())
@@ -407,9 +406,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             await original_acknowledge(self_q, message_id)
 
         with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
-            drained = await run_llm_mod._drain_inbox(
+            await run_llm_mod._drain_inbox(
                 conversation, inbox, on_change=on_change)
-        self.assertEqual(drained, 0)
         self.assertEqual(acknowledged, [queue_id])
         on_change.assert_not_awaited()
         self.assertTrue(await inbox.empty())

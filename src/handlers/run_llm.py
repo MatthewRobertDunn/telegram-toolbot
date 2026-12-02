@@ -118,14 +118,14 @@ async def _drain_inbox(conversation: Conversation,
                        inbox: SubagentInbox | None,
                        chat: ChatUpdateContext | None = None,
                        on_change: Callable[[Conversation], Awaitable[None]]
-                       | None = None) -> int:
+                       | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
     point, so an injected message can never split an assistant tool_calls
-    message from its tool results. Returns the number drained. With ``chat``
-    (the parent loop only) and show_tool_output on, each message is also
-    posted as a collapsible receipt linked to the injected turn.
+    message from its tool results. With ``chat`` (the parent loop only) and
+    show_tool_output on, each message is also posted as a collapsible receipt
+    linked to the injected turn.
 
     Ordering invariant: ``on_change`` persists the conversation *before*
     ``acknowledge`` deletes the queue row, so a crash redelivers the message
@@ -133,8 +133,7 @@ async def _drain_inbox(conversation: Conversation,
     a no-op instead of a duplicate turn. If the hook raises, the row survives.
     """
     if inbox is None:
-        return 0
-    drained = 0
+        return
     while True:
         message = await inbox.dequeue()
         if message is None:
@@ -156,9 +155,7 @@ async def _drain_inbox(conversation: Conversation,
                 )
             if on_change is not None:
                 await on_change(conversation)
-            drained += 1
         await inbox.acknowledge(message)
-    return drained
 
 
 @atomic
