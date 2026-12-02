@@ -131,6 +131,25 @@ class InitConversationThreadTest(_TempDbTest):
         await middleware.init_conversation(ctx)
         self.assertEqual(ctx.settings.model, 'thread-model')
 
+    async def test_init_restores_subagent_records_once(self):
+        # middleware.init_conversation rebuilds the thread's subagent
+        # records from sqlite; the guard makes later inits no-ops.
+        from conversation import Conversation
+        from persistence import conversation_store
+
+        await conversation_store.save_conversation(
+            1, 2, Conversation(), 'abc', status='idle',
+            description='Old job', model='m1')
+        ctx = _ptb_pair({}, 2)
+        await middleware.init_conversation(ctx)
+        self.assertTrue(ctx.thread_data.subagents_restored)
+        self.assertEqual(set(ctx.thread_data.subagents), {'abc'})
+        record = ctx.thread_data.subagents['abc']
+        self.assertEqual(record.description, 'Old job')
+        self.assertEqual(record.model, 'm1')
+        self.assertIsNone(record.conversation)
+        await conversation_store.delete_thread_subagents(1, 2)
+
 
 class SettingsDecoratorTest(_TempDbTest):
 

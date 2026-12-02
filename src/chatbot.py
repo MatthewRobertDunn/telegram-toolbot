@@ -9,7 +9,9 @@ from commands import bot_commands, register_commands
 from persistence.memory_store import create_memory_store
 from persistence.settings_store import create_settings_store
 from persistence.journal_store import create_journal_store
-from persistence.cleanup import purge_stale_thread_rows
+from persistence.message_queue import create_message_queue
+from persistence.cleanup import clean_up
+from persistence.conversation_store import create_conversation_store
 from file_ops import read_file
 from handlers.message_handlers import text_message_handler
 from handlers.upload_handler import upload_handler
@@ -40,11 +42,15 @@ async def post_init(application: Application):
         await settings_store.create_schema()
     async with create_journal_store() as journal_store:
         await journal_store.create_schema()
+    async with create_conversation_store() as conversation_store:
+        await conversation_store.create_schema()
+    async with create_message_queue() as message_queue:
+        await message_queue.create_schema()
     # Housekeeping before anything touches the database: a purge racing
     # a live save would delete rows the save re-creates anyway, so
     # starting one-off is the safe ordering.
     try:
-        await purge_stale_thread_rows()
+        await clean_up()
     except Exception as e:
         # Stale rows are not worth refusing to start the bot over.
         logger.warning("Startup cleanup failed: %s", e)

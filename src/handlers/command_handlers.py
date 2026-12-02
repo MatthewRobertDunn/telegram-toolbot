@@ -9,7 +9,7 @@ from command_registry import command
 from handlers.middleware import settings
 from handlers.generation_queue import generation_queue
 from handlers.message_handlers import stop_generation
-from persistence.settings_store import save_conversation
+from persistence.conversation_store import save_conversation
 from config import OPENAI_KEY, OPENAI_BASE_URL
 
 logger = logging.getLogger(__name__)

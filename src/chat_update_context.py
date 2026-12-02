@@ -59,9 +59,9 @@ class ThreadData:
     Everything here belongs to one chat/thread, not to the user: the
     conversation, its own settings copy (cloned from the user's template
     on first touch), the serialized generation machinery (queue, worker
-    and tracked task), the subagent inbox, the epoch guarding against
-    stale wakeups, and the subagent records that report back to this
-    thread.
+    and tracked task), the main inbox, the epoch guarding against stale
+    wakeups, and the subagent records that report back to this thread
+    (restored from sqlite on first init).
     """
 
     conversation: Conversation | None = None
@@ -80,6 +80,9 @@ class ThreadData:
     main_inbox: "SubagentInbox | None" = None
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
+    # One-shot guard: the thread's subagent records are restored from
+    # sqlite once, on the first init_conversation.
+    subagents_restored: bool = False
 
 
 @dataclass

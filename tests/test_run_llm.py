@@ -10,7 +10,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import config
+from agent_inbox import (RUN_END_STATES, SubagentInbox, SubagentMessage,
+                         SubagentStatus, address)
 from handlers import run_llm as run_llm_mod
+from persistence.message_queue import MessageQueue
 from tool_registry import ToolSurface
 from conversation import Conversation
 from messaging import Messaging
@@ -329,6 +332,185 @@ class TestToolArgumentJson(unittest.IsolatedAsyncioTestCase):
         tool_messages = [m for m in calls[1]['messages']
                          if m.get('role') == 'tool']
         self.assertIn('Unknown tool', tool_messages[0]['content'])
+
+
+class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
+    # The drain is the durable handoff point: a popped message is written
+    # into the conversation, the conversation is persisted (on_change),
+    # and only then is the durable queue row acknowledged. A failure at
+    # any point before the acknowledge must leave the row in place so the
+    # message is redelivered instead of lost.
+
+    async def _inbox(self, message):
+        # A unique address per test keeps this test's row from leaking into
+        # the next test's drain (the shared test DB is per-process).
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        await inbox.send(message)
+        return inbox
+
+    async def test_drain_order_persist_before_acknowledge(self):
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        await inbox.send(message)
+        conversation = Conversation([])
+        order: list = []
+        original_acknowledge = MessageQueue.acknowledge
+
+        async def on_change(conversation):
+            order.append('persist')
+
+        async def spy(self_q, message_id):
+            order.append('ack')
+            await original_acknowledge(self_q, message_id)
+
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            await run_llm_mod._drain_inbox(
+                conversation, inbox, on_change=on_change)
+        # add_inbox_message -> persist -> acknowledge, in that order.
+        self.assertEqual(order, ['persist', 'ack'])
+        self.assertTrue(await inbox.empty())
+        users = [m for m in conversation.messages if m['role'] == 'user']
+        self.assertEqual(len(users), 1)
+        self.assertEqual(users[0]['content'], message.format())
+        self.assertEqual(users[0]['custom']['inbox_message_id'],
+                         message.queue_id)
+
+    async def test_send_stamps_the_queue_row_id(self):
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='r')
+        await inbox.send(message)
+        queue_id = message.queue_id
+        assert queue_id is not None
+        self.assertGreater(queue_id, 0)
+
+    async def test_already_delivered_message_is_dropped_without_a_turn(self):
+        # A redelivery (row survived a crash after the save) is
+        # recognized by queue id and dropped: acknowledge only, no
+        # on_change, no duplicate turn.
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        await inbox.send(message)
+        conversation = Conversation([])
+        queue_id = message.queue_id
+        assert queue_id is not None
+        conversation.add_inbox_message(queue_id, 'the report')
+        on_change = unittest.mock.AsyncMock()
+        acknowledged: list = []
+        original_acknowledge = MessageQueue.acknowledge
+
+        async def spy(self_q, message_id):
+            acknowledged.append(message_id)
+            await original_acknowledge(self_q, message_id)
+
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            await run_llm_mod._drain_inbox(
+                conversation, inbox, on_change=on_change)
+        self.assertEqual(acknowledged, [queue_id])
+        on_change.assert_not_awaited()
+        self.assertTrue(await inbox.empty())
+        # No duplicate turn: only the pre-existing one.
+        self.assertEqual(
+            len([m for m in conversation.messages if m['role'] == 'user']), 1)
+
+    async def test_on_change_raising_skips_the_acknowledge(self):
+        # The hook failing (e.g. the DB write) must NOT consume the
+        # message: the queue row survives so the next drain redelivers it.
+        message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
+                                  description='T', result='boom report')
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        await inbox.send(message)
+        conversation = Conversation([])
+
+        async def on_change(conversation):
+            raise RuntimeError('db down')
+
+        acknowledged: list = []
+        original_acknowledge = MessageQueue.acknowledge
+
+        async def spy(self_q, message_id):
+            acknowledged.append(message_id)
+            await original_acknowledge(self_q, message_id)
+
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+            with self.assertRaises(RuntimeError):
+                await run_llm_mod._drain_inbox(conversation, inbox,
+                                               on_change=on_change)
+        self.assertEqual(acknowledged, [])
+        self.assertFalse(await inbox.empty())
+        # The turn was staged (it is in the conversation being saved) but
+        # the message was not consumed durably.
+        users = [m for m in conversation.messages if m['role'] == 'user']
+        self.assertEqual(len(users), 1)
+
+    async def test_receipt_ids_attach_before_the_save(self):
+        # The Telegram receipt is posted before on_change, so the saved
+        # conversation already carries the post's ids for /undo.
+        ctx = mock_ctx(settings=SimpleNamespace(
+            show_tool_output=True, model='m', temperature=1.0, top_p=0.95,
+            thinking_keep=False), conversation=[])
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = await self._inbox(message)
+        saved: list = []
+
+        async def on_change(conversation):
+            saved.append(list(conversation.messages))
+
+        async def fake_collapsible(title, body):
+            return [77]
+
+        ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
+        await run_llm_mod._drain_inbox(ctx.conversation, inbox,
+                                       chat=ctx, on_change=on_change)
+        self.assertEqual(saved, [list(ctx.conversation.messages)])
+        users = [m for m in ctx.conversation.messages if m['role'] == 'user']
+        self.assertEqual(users[0]['custom']['telegram_message_ids'], [77])
+
+    async def test_end_state_receipt_summary_uses_run_end_states(self):
+        # IDLE ends the run (resumable) and names the state in the
+        # receipt; a still-running progress report does not.
+        idle = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                               description='T', result='done')
+        running = SubagentMessage(id='abc', state=SubagentStatus.RUNNING,
+                                  description='T', result='working')
+        self.assertIn('idle', run_llm_mod._receipt_summary(idle))
+        self.assertNotIn('running', run_llm_mod._receipt_summary(running))
+        # The deprecated TERMINAL_STATES alias is gone; run_llm speaks in
+        # RUN_END_STATES.
+        import agent_inbox
+        self.assertFalse(hasattr(agent_inbox, 'TERMINAL_STATES'))
+        self.assertIn(idle.state, RUN_END_STATES)
+
+    async def test_on_change_runs_after_tool_dispatch(self):
+        # The hook fires once per tool round, after the calls and their
+        # results are in history, so a crash before the next completion
+        # request cannot lose the round.
+        calls: list = []
+        streams = [
+            [_tool_chunk('web_search', '{"query": "cheese"}')],
+            [_chunk('done')],
+        ]
+        rounds: list = []
+
+        async def on_change(conversation):
+            rounds.append([m.get('role') for m in conversation.messages])
+
+        tool_defs = [{"type": "function",
+                      "function": {"name": "web_search", "parameters": {}}}]
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                _fake_client_calls(calls, streams)):
+            result = await run_llm_mod.run_llm(
+                mock_ctx(settings=SETTINGS, conversation=[]),
+                tools=ToolSurface(definitions=tool_defs, functions={}),
+                on_change=on_change)
+        self.assertEqual(result, 'done')
+        self.assertEqual(len(calls), 2)
+        # One save per tool round, taken after the tool results landed.
+        self.assertEqual(rounds, [['assistant', 'tool']])
 
 
 class _FakeStatusError(Exception):

@@ -13,6 +13,7 @@ from conversation import CUSTOM, Conversation
 from agent_inbox import SubagentInbox, SubagentMessage, SubagentStatus, \
     get_main_inbox
 from handlers import generation_queue as gq
+from persistence import conversation_store
 from messaging import Messaging, _split_at_linebreak
 from mock_context import mock_ctx
 
@@ -21,8 +22,9 @@ def setUpModule():
     # The worker persists every queued job; keep unit tests hermetic by
     # stubbing the save (persistence itself is covered in
     # test_conversation_persistence.py).
-    patcher = mock.patch.object(gq, 'save_conversation',
-                                mock.AsyncMock())
+    patcher = mock.patch(
+        'persistence.conversation_store.save_conversation',
+        mock.AsyncMock())
     patcher.start()
     global _save_patcher
     _save_patcher = patcher
@@ -254,6 +256,39 @@ class TestGenerateResponse(unittest.TestCase):
         asyncio.run(main())
 
 
+class TestGenerationPersistence(unittest.TestCase):
+    # The main conversation row is written through the durable
+    # conversation store (agent None): from the on_change hook run_llm
+    # gets, and from the queue item's final save.
+
+    SAVE = 'persistence.conversation_store.save_conversation'
+
+    def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
+            self):
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+        with mock.patch.object(gq, 'run_llm',
+                               mock.AsyncMock(return_value='answer')) as run, \
+                mock.patch(self.SAVE) as save:
+            asyncio.run(gq.generate_response(ctx, 'hello'))
+            on_change = run.call_args.kwargs['on_change']
+            self.assertIsNotNone(on_change)
+            # What run_llm calls after each drained message / tool round.
+            asyncio.run(on_change(ctx.conversation))
+        save.assert_awaited_with(5, None, ctx.conversation)
+
+    def test_worker_persists_the_main_row_via_conversation_store(self):
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+
+        async def job():
+            ctx.conversation.add_user('hello')
+
+        with mock.patch(self.SAVE) as save:
+            asyncio.run(gq.submit_task(ctx, job))
+        args, _ = save.call_args
+        self.assertEqual((args[0], args[1]), (5, None))
+        self.assertEqual(args[2].messages[-1]['content'], 'hello')
+
+
 class TestStopCommand(unittest.TestCase):
 
     def test_stop_drops_queued_items_and_reports(self):
@@ -395,12 +430,12 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                        settings=SETTINGS)
         conversation = ctx.conversation
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+        await inbox.send(SubagentMessage(
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='the report'))
         # The drain (what run_llm does at the top of every iteration)...
         await run_llm_mod._drain_inbox(conversation, inbox)
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         # ...then a /stop cancels the run: the committed turn survives.
         users = [m for m in conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 1)
@@ -417,8 +452,8 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+        await inbox.send(SubagentMessage(
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
         # /stop lands before the run even starts: the task is cancelled
@@ -428,7 +463,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         # Not lost: the message stays queued for the next turn.
-        self.assertFalse(inbox.empty())
+        self.assertFalse(await inbox.empty())
         self.assertEqual([m for m in ctx.conversation.messages
                           if m['role'] == 'user'], [])
         with mock.patch.object(
@@ -438,7 +473,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                         create=_create_ok_stream)))):
             result = await run_llm_mod.run_llm(ctx, inbox=inbox)
         self.assertEqual(result, 'ok')
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         self.assertIn('queued report',
                       [m['content'] for m in ctx.conversation.messages
                        if m['role'] == 'user'][0])
@@ -451,8 +486,8 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[],
                        settings=SETTINGS)
         inbox = get_main_inbox(ctx)
-        inbox.put_nowait(SubagentMessage(
-            id='abc', state=SubagentStatus.FINISHED, description='T',
+        await inbox.send(SubagentMessage(
+            id='abc', state=SubagentStatus.IDLE, description='T',
             result='queued report'))
 
         async def cancelled_create(**kwargs):
@@ -464,7 +499,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
                         create=cancelled_create)))):
             with self.assertRaises(asyncio.CancelledError):
                 await run_llm_mod.run_llm(ctx, inbox=inbox)
-        self.assertTrue(inbox.empty())
+        self.assertTrue(await inbox.empty())
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertEqual(len(users), 1)
         self.assertIn('queued report', users[0]['content'])

@@ -33,7 +33,8 @@ from typing import Any
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
 from chat_update_context import ChatUpdateContext
-from persistence.settings_store import save_conversation
+from conversation import Conversation
+from persistence import conversation_store
 from tool_registry import PARENT, surface_for
 from .run_llm import run_llm
 
@@ -131,9 +132,20 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
         ctx.conversation.add_user(
             content, telegram_message_ids=telegram_message_id)
 
+    async def persist_main(conversation: Conversation) -> None:
+        """Write the main conversation row (agent None).
+
+        The hook run_llm calls after every durable step (drained inbox
+        message, tool-call round), so this thread's history tracks the
+        live conversation instead of only the job's final save.
+        """
+        await conversation_store.save_conversation(
+            ctx.user_id, ctx.message_thread_id, conversation)
+
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),
-                                 inbox=get_main_inbox(ctx))
+                                 inbox=get_main_inbox(ctx),
+                                 on_change=persist_main)
 
     # The reply is visible once Telegram accepts it, so the history
     # row must not be lost to cancellation in that window.
@@ -202,7 +214,8 @@ async def _run_item(item: WorkItem) -> None:
     the submitter) and logged, but never kills the worker: the next item
     still runs. A cancelled job skips the cleanup and the persistence
     (nothing completed to save) but still sets ``done``, so its submitter
-    wakes either way.
+    wakes either way. A persistence failure is not caught: it propagates
+    and ends the worker.
     """
     try:
         try:
@@ -218,16 +231,12 @@ async def _run_item(item: WorkItem) -> None:
         # parent wakeups alike. A wakeup with an empty inbox still rewrites
         # the unchanged conversation, which is harmless. Only when the
         # thread has a conversation: a bare context would trip
-        # ctx.conversation's assert. Never let a DB failure kill the loop.
+        # ctx.conversation's assert.
         conversation = item.ctx.thread_data.conversation
         if conversation is not None:
-            try:
-                await save_conversation(item.ctx.user_id,
-                                        item.ctx.message_thread_id,
-                                        conversation)
-            except Exception:
-                logger.warning('Could not persist conversation for user %d',
-                               item.ctx.user_id, exc_info=True)
+            await conversation_store.save_conversation(
+                item.ctx.user_id, item.ctx.message_thread_id,
+                conversation)
     finally:
         item.done.set()
 
