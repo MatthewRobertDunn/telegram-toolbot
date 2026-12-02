@@ -257,24 +257,11 @@ class TestGenerateResponse(unittest.TestCase):
 
 
 class TestGenerationPersistence(unittest.TestCase):
-    # The main conversation row is now written through the durable
-    # conversation store (agent None), both from the on_change hook
-    # run_llm gets and from an explicit save after the reply lands.
+    # The main conversation row is written through the durable
+    # conversation store (agent None): from the on_change hook run_llm
+    # gets, and from the queue item's final save.
 
     SAVE = 'persistence.conversation_store.save_conversation'
-
-    def test_reply_triggers_the_explicit_post_run_save(self):
-        bot = _Bot()
-        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
-        with mock.patch.object(gq, 'run_llm',
-                               mock.AsyncMock(return_value='answer')), \
-                mock.patch(self.SAVE) as save:
-            asyncio.run(gq.generate_response(ctx, 'hello'))
-        save.assert_awaited_once()
-        args, _ = save.call_args
-        self.assertEqual(args[0], 5)
-        self.assertIsNone(args[1])
-        self.assertEqual(args[2].messages[-1]['content'], 'answer')
 
     def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
             self):
@@ -288,21 +275,6 @@ class TestGenerationPersistence(unittest.TestCase):
             # What run_llm calls after each drained message / tool round.
             asyncio.run(on_change(ctx.conversation))
         save.assert_awaited_with(5, None, ctx.conversation)
-
-    def test_a_failing_post_run_save_is_fatal(self):
-        # A save failure must surface, not be swallowed.
-        bot = _Bot()
-        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
-        send = mock.AsyncMock(return_value=[9])
-        with mock.patch.object(gq, 'run_llm',
-                               mock.AsyncMock(return_value='answer')), \
-                mock.patch.object(ctx.messaging, 'send_message', send), \
-                mock.patch(self.SAVE,
-                           mock.AsyncMock(side_effect=RuntimeError('db'))):
-            with self.assertRaises(RuntimeError):
-                asyncio.run(gq.generate_response(ctx, 'hello'))
-        send.assert_awaited_once()
-        self.assertEqual(ctx.conversation.messages[-1]['content'], 'answer')
 
     def test_worker_persists_the_main_row_via_conversation_store(self):
         ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])

@@ -155,12 +155,6 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
         lambda message_ids: ctx.conversation.add_assistant(
             gpt_response, telegram_message_ids=message_ids))
 
-    # Persist the final assistant turn now rather than waiting for the
-    # queue item's own save: a crash between run_llm returning and that
-    # save would otherwise leave the user with a reply the history has
-    # forgotten.
-    await persist_main(ctx.conversation)
-
 
 async def _supervise(item: WorkItem) -> None:
     """Run the item's job under the typing indicator, tracked for /stop.
