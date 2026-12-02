@@ -407,7 +407,7 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
         _run_subagent(ctx, record, model=effective_model))
     return (f"Started subagent {sid} (`{description}`). It runs in the "
             f"background; you will be notified when it finishes. "
-            f"Use subagent_steer to message it, subagent_list to check it.")
+            f"Use subagent_steer to message it.")
 
 
 @agent_tool(
@@ -423,7 +423,8 @@ async def subagent_list(ctx: ChatUpdateContext) -> str:
         else:
             state = str(rec.status)
         lines.append(f"- {sid}: `{rec.description}` [{state}]")
-    return "Subagents:\n" + "\n".join(lines)
+    return ("Notice: Do not repeatedly call subagent_list; you will be notified when subagents finish. "
+            "Subagents:\n" + "\n".join(lines))
 
 
 @agent_tool(
@@ -459,7 +460,7 @@ async def subagent_stop(ctx: ChatUpdateContext, id: str) -> str:
 @agent_tool(
     description=(
         "Message a running subagent mid-run, or resume an idle one "
-        "(delivered as parent message). Use to redirect, answer questions, "
+        "Use to redirect, answer questions, "
         "or continue a finished subagent's work."),
     parameters={
         "id": {
