@@ -251,7 +251,7 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
         persisted payload always matches the work that has already run.
         """
         await conversation_store.save_conversation(
-            parent.user_id, parent.message_thread_id, record.id, conv,
+            parent.user_id, parent.message_thread_id, conv, record.id,
             status=str(SubagentStatus.RUNNING), description=record.description,
             model=record.model if record.model is not None else model)
 
@@ -322,8 +322,8 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
     record.result = result
     try:
         await conversation_store.save_conversation(
-            parent.user_id, parent.message_thread_id, record.id,
-            conversation, status=str(SubagentStatus.IDLE),
+            parent.user_id, parent.message_thread_id, conversation,
+            record.id, status=str(SubagentStatus.IDLE),
             description=record.description,
             model=record.model if record.model is not None else model)
     except Exception:
@@ -407,7 +407,7 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
     # first round then leaves a resumable (running) record, not a ghost the
     # parent has already been told about.
     await conversation_store.save_conversation(
-        ctx.user_id, ctx.message_thread_id, sid, conversation,
+        ctx.user_id, ctx.message_thread_id, conversation, sid,
         status=str(SubagentStatus.RUNNING), description=description,
         model=effective_model)
     subs[sid] = record

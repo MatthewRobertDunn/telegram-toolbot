@@ -172,9 +172,9 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
     async def _test_restore(self):
         sid = "restored1"
         await conversation_store.save_conversation(
-            self.uid, None, sid,
+            self.uid, None,
             Conversation([{"role": "user",
-                           "content": "half-finished work"}]),
+                           "content": "half-finished work"}]), sid,
             status="running", description="Restored run", model=CHEAP_MODEL)
         # One undelivered piece of mail for the restored subagent. The
         # queue payload is the serialised SubagentMessage; the queue never

@@ -140,7 +140,7 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
         live conversation instead of only the job's final save.
         """
         await conversation_store.save_conversation(
-            ctx.user_id, ctx.message_thread_id, None, conversation)
+            ctx.user_id, ctx.message_thread_id, conversation)
 
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),
@@ -245,7 +245,7 @@ async def _run_item(item: WorkItem) -> None:
         if conversation is not None:
             try:
                 await conversation_store.save_conversation(
-                    item.ctx.user_id, item.ctx.message_thread_id, None,
+                    item.ctx.user_id, item.ctx.message_thread_id,
                     conversation)
             except Exception:
                 logger.warning('Could not persist conversation for user %d',

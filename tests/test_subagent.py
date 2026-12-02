@@ -333,9 +333,10 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         # Two writes: the RUNNING one from the hook, then the final IDLE.
         self.assertEqual(store.save_conversation.await_count, 2)
         mid = store.save_conversation.await_args_list[0]
-        self.assertEqual(mid.args[:3], (parent.user_id,
-                                        parent.message_thread_id, 'sub1'))
-        self.assertIs(mid.args[3], conversation)
+        self.assertEqual(mid.args[:2], (parent.user_id,
+                                        parent.message_thread_id))
+        self.assertIs(mid.args[2], conversation)
+        self.assertEqual(mid.args[3], 'sub1')
         self.assertEqual(mid.kwargs['status'], 'running')
         self.assertEqual(mid.kwargs['description'], 'Job')
         self.assertEqual(mid.kwargs['model'], 'sub-m')
@@ -1325,11 +1326,11 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
 
     async def test_rebuilds_records_and_resumes_running(self):
         await conversation_store.save_conversation(
-            self.user_id, None, 'run1',
-            Conversation([{'role': 'user', 'content': 'go'}]),
+            self.user_id, None,
+            Conversation([{'role': 'user', 'content': 'go'}]), 'run1',
             status='running', description='Run one', model='m1')
         await conversation_store.save_conversation(
-            self.user_id, None, 'idle1', Conversation(), status='idle',
+            self.user_id, None, Conversation(), 'idle1', status='idle',
             description='Idle one', model='m2')
         ctx = _ctx(user_id=self.user_id)
         started: dict = {}
@@ -1364,7 +1365,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
 
     async def test_recovers_queued_mail(self):
         await conversation_store.save_conversation(
-            self.user_id, None, 'idle1', Conversation(), status='idle',
+            self.user_id, None, Conversation(), 'idle1', status='idle',
             description='Idle one')
         ctx = _ctx(user_id=self.user_id)
         await SubagentInbox(address(self.user_id, None, 'idle1')).send(

@@ -274,8 +274,7 @@ class TestGenerationPersistence(unittest.TestCase):
         args, _ = save.call_args
         self.assertEqual(args[0], 5)
         self.assertIsNone(args[1])
-        self.assertIsNone(args[2])
-        self.assertEqual(args[3].messages[-1]['content'], 'answer')
+        self.assertEqual(args[2].messages[-1]['content'], 'answer')
 
     def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
             self):
@@ -288,7 +287,7 @@ class TestGenerationPersistence(unittest.TestCase):
             self.assertIsNotNone(on_change)
             # What run_llm calls after each drained message / tool round.
             asyncio.run(on_change(ctx.conversation))
-        save.assert_awaited_with(5, None, None, ctx.conversation)
+        save.assert_awaited_with(5, None, ctx.conversation)
 
     def test_a_failing_post_run_save_does_not_kill_the_reply(self):
         # Best-effort: the item-end persistence still runs, so a crash of
@@ -314,8 +313,8 @@ class TestGenerationPersistence(unittest.TestCase):
         with mock.patch(self.SAVE) as save:
             asyncio.run(gq.submit_task(ctx, job))
         args, _ = save.call_args
-        self.assertEqual((args[0], args[1], args[2]), (5, None, None))
-        self.assertEqual(args[3].messages[-1]['content'], 'hello')
+        self.assertEqual((args[0], args[1]), (5, None))
+        self.assertEqual(args[2].messages[-1]['content'], 'hello')
 
 
 class TestStopCommand(unittest.TestCase):

@@ -50,7 +50,7 @@ async def start_restart_command(ctx: ChatUpdateContext):
     # Persist before announcing: a failed write must surface through the
     # handler error boundary, never as a message claiming a start that
     # did not happen.
-    await save_conversation(ctx.user_id, ctx.message_thread_id, None,
+    await save_conversation(ctx.user_id, ctx.message_thread_id,
                             ctx.conversation)
     await ctx.messaging.send_message(f"Starting conversation with model `{ctx.model}`")
 

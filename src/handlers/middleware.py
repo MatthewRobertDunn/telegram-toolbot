@@ -108,7 +108,7 @@ async def init_conversation(ctx: ChatUpdateContext):
     if ctx.thread_data.conversation is None:
         logger.info('Initializing conversation for user %d', ctx.user_id)
         ctx.conversation = await load_conversation(
-            ctx.user_id, ctx.message_thread_id, None) or Conversation()
+            ctx.user_id, ctx.message_thread_id) or Conversation()
     ctx.conversation.set_system_head(ctx.system_prompt)
     # Rebuild this thread's subagent records from sqlite (once per thread;
     # the function guards itself). Imported locally to avoid a cycle.

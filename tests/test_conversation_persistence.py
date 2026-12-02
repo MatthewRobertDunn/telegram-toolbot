@@ -26,11 +26,11 @@ def _temp_store(path):
 
 
 async def save_conversation(user_id, thread_id, conversation):
-    await _save_conversation(user_id, thread_id, None, conversation)
+    await _save_conversation(user_id, thread_id, conversation)
 
 
 async def load_conversation(user_id, thread_id):
-    return await _load_conversation(user_id, thread_id, None)
+    return await _load_conversation(user_id, thread_id)
 
 
 def _image_parts(messages):
@@ -126,8 +126,7 @@ class ConversationPersistenceTest(unittest.IsolatedAsyncioTestCase):
             args, _ = spy.call_args
             self.assertEqual(args[0], 5)
             self.assertIsNone(args[1])
-            self.assertIsNone(args[2])
-            self.assertEqual(args[3].messages[-1]['content'], 'hello')
+            self.assertEqual(args[2].messages[-1]['content'], 'hello')
 
         loaded = await load_conversation(5, None)
         assert loaded is not None

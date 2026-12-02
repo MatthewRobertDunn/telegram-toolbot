@@ -138,7 +138,7 @@ class InitConversationThreadTest(_TempDbTest):
         from persistence import conversation_store
 
         await conversation_store.save_conversation(
-            1, 2, 'abc', Conversation(), status='idle',
+            1, 2, Conversation(), 'abc', status='idle',
             description='Old job', model='m1')
         ctx = _ptb_pair({}, 2)
         await middleware.init_conversation(ctx)

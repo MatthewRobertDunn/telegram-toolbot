@@ -19,11 +19,6 @@ from conversation import IMAGE_PLACEHOLDER, MAX_IMAGES, Conversation
 logger = logging.getLogger(__name__)
 
 
-# Settings-table key under which pre-existing main-conversation payloads
-# are found; ``migrate_settings_conversations`` copies them into this table.
-CONVERSATION_KEY = 'conversation'
-
-
 CONVERSATION_SCHEMA = '''
     CREATE TABLE IF NOT EXISTS conversations (
         user_id INTEGER NOT NULL,
@@ -207,8 +202,8 @@ def _deserialize(raw: str) -> Conversation | None:
 
 
 async def save_conversation(user_id: int, thread_id: int | None,
-                            subagent_id: str | None,
-                            conversation: Conversation, *,
+                            conversation: Conversation,
+                            subagent_id: str | None = None, *,
                             status: str | None = None,
                             description: str | None = None,
                             model: str | None = None) -> None:
@@ -221,7 +216,8 @@ async def save_conversation(user_id: int, thread_id: int | None,
 
 
 async def load_conversation(user_id: int, thread_id: int | None,
-                            subagent_id: str | None) -> Conversation | None:
+                            subagent_id: str | None = None
+                            ) -> Conversation | None:
     """Load a conversation row, pruning on the way out; None when
     absent or corrupt."""
     async with create_conversation_store() as store:
@@ -264,29 +260,3 @@ async def purge_stale_subagents(max_age_days: int = 7) -> int:
                     'conversation(s) older than %d day(s)',
                     deleted, max_age_days)
     return deleted
-
-
-async def migrate_settings_conversations() -> int:
-    """Copy settings-table 'conversation' rows into the conversations
-    table where no row exists yet.
-
-    Returns the number of rows inserted. Idempotent: rows already
-    present are skipped.
-    """
-    async with create_conversation_store() as store:
-        db = await store._ready()
-        cursor = await db.execute(
-            'INSERT INTO conversations '
-            '(user_id, thread_id, subagent_id, status, description, '
-            'model, payload) '
-            'SELECT user_id, thread_id, NULL, NULL, NULL, NULL, value '
-            'FROM settings '
-            'WHERE key = ? '
-            'AND NOT EXISTS ('
-            '  SELECT 1 FROM conversations '
-            '  WHERE conversations.user_id = settings.user_id '
-            '  AND conversations.thread_id IS settings.thread_id '
-            '  AND conversations.subagent_id IS NULL)',
-            (CONVERSATION_KEY,))
-        await db.commit()
-        return cursor.rowcount
