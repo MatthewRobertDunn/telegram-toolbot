@@ -229,13 +229,9 @@ async def _wakeup_parent(ctx: ChatUpdateContext, epoch: int) -> None:
 
 async def _persist_status(parent: ChatUpdateContext, record: SubagentRecord,
                           status: SubagentStatus) -> None:
-    """Update only a record's persisted status, best-effort."""
-    try:
-        await conversation_store.update_subagent_status(
-            parent.user_id, parent.message_thread_id, record.id, str(status))
-    except Exception:
-        logger.warning('subagent %s status update failed', record.id,
-                       exc_info=True)
+    """Update only a record's persisted status."""
+    await conversation_store.update_subagent_status(
+        parent.user_id, parent.message_thread_id, record.id, str(status))
 
 
 async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
@@ -320,15 +316,11 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
 
     record.finish(SubagentStatus.IDLE)
     record.result = result
-    try:
-        await conversation_store.save_conversation(
-            parent.user_id, parent.message_thread_id, conversation,
-            record.id, status=str(SubagentStatus.IDLE),
-            description=record.description,
-            model=record.model if record.model is not None else model)
-    except Exception:
-        logger.warning('subagent %s final save failed', record.id,
-                       exc_info=True)
+    await conversation_store.save_conversation(
+        parent.user_id, parent.message_thread_id, conversation,
+        record.id, status=str(SubagentStatus.IDLE),
+        description=record.description,
+        model=record.model if record.model is not None else model)
     # The run is over: drop the in-memory history. sqlite is the source
     # of truth, so a steer reloads exactly what was persisted.
     record.conversation = None

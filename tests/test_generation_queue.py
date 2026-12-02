@@ -289,9 +289,8 @@ class TestGenerationPersistence(unittest.TestCase):
             asyncio.run(on_change(ctx.conversation))
         save.assert_awaited_with(5, None, ctx.conversation)
 
-    def test_a_failing_post_run_save_does_not_kill_the_reply(self):
-        # Best-effort: the item-end persistence still runs, so a crash of
-        # the explicit save must not surface to the user.
+    def test_a_failing_post_run_save_is_fatal(self):
+        # A save failure must surface, not be swallowed.
         bot = _Bot()
         ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
         send = mock.AsyncMock(return_value=[9])
@@ -300,7 +299,8 @@ class TestGenerationPersistence(unittest.TestCase):
                 mock.patch.object(ctx.messaging, 'send_message', send), \
                 mock.patch(self.SAVE,
                            mock.AsyncMock(side_effect=RuntimeError('db'))):
-            asyncio.run(gq.generate_response(ctx, 'hello'))
+            with self.assertRaises(RuntimeError):
+                asyncio.run(gq.generate_response(ctx, 'hello'))
         send.assert_awaited_once()
         self.assertEqual(ctx.conversation.messages[-1]['content'], 'answer')
 

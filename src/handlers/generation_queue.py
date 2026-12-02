@@ -158,12 +158,8 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
     # Persist the final assistant turn now rather than waiting for the
     # queue item's own save: a crash between run_llm returning and that
     # save would otherwise leave the user with a reply the history has
-    # forgotten. Best-effort - the item-end save still runs.
-    try:
-        await persist_main(ctx.conversation)
-    except Exception:
-        logger.warning('Could not persist reply for user %d',
-                       ctx.user_id, exc_info=True)
+    # forgotten.
+    await persist_main(ctx.conversation)
 
 
 async def _supervise(item: WorkItem) -> None:
@@ -224,7 +220,8 @@ async def _run_item(item: WorkItem) -> None:
     the submitter) and logged, but never kills the worker: the next item
     still runs. A cancelled job skips the cleanup and the persistence
     (nothing completed to save) but still sets ``done``, so its submitter
-    wakes either way.
+    wakes either way. A persistence failure is not caught: it propagates
+    and ends the worker.
     """
     try:
         try:
@@ -240,16 +237,12 @@ async def _run_item(item: WorkItem) -> None:
         # parent wakeups alike. A wakeup with an empty inbox still rewrites
         # the unchanged conversation, which is harmless. Only when the
         # thread has a conversation: a bare context would trip
-        # ctx.conversation's assert. Never let a DB failure kill the loop.
+        # ctx.conversation's assert.
         conversation = item.ctx.thread_data.conversation
         if conversation is not None:
-            try:
-                await conversation_store.save_conversation(
-                    item.ctx.user_id, item.ctx.message_thread_id,
-                    conversation)
-            except Exception:
-                logger.warning('Could not persist conversation for user %d',
-                               item.ctx.user_id, exc_info=True)
+            await conversation_store.save_conversation(
+                item.ctx.user_id, item.ctx.message_thread_id,
+                conversation)
     finally:
         item.done.set()
 
