@@ -327,7 +327,10 @@ class ChatUpdateContext(AgentContext):
         settings = (copy.deepcopy(effective)
                     if effective is not None else None)
         if settings is not None:
-            settings.model = record.model
+            # A legacy/restored row with no model falls back to the current
+            # subagent model setting rather than running with no model.
+            settings.model = record.model or getattr(
+                effective, 'subagent_model', None)
         return AgentContext(
             user_id=self.user_id,
             user_data=UserData(),
