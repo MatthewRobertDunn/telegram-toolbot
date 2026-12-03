@@ -9,7 +9,6 @@ from command_registry import command
 from handlers.middleware import settings
 from handlers.generation_queue import generation_queue
 from handlers.message_handlers import stop_generation
-from persistence.conversation_repository import ConversationRepository
 from config import OPENAI_KEY, OPENAI_BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -46,13 +45,11 @@ async def start_restart_command(ctx: ChatUpdateContext):
     except Exception:
         logger.error('Could not bump the conversation epoch for user %d '
                      'before /start', ctx.user_id, exc_info=True)
-    # A fresh conversation attached to this thread's row; the checkpoint
-    # persists it before announcing, so a failed write must surface through
-    # the handler error boundary, never as a message claiming a start that
-    # did not happen.
-    repo = ConversationRepository(ctx.user_id, ctx.message_thread_id)
-    ctx.conversation = repo.new_conversation()
-    await ctx.conversation.checkpoint()
+    # A fresh conversation; the checkpoint persists the row before
+    # announcing, so a failed write must surface through the handler error
+    # boundary, never as a message claiming a start that did not happen.
+    ctx.conversation = Conversation()
+    await ctx.checkpoint()
     await ctx.messaging.send_message(f"Starting conversation with model `{ctx.model}`")
 
 

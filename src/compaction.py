@@ -289,7 +289,7 @@ async def _run_compaction(
     # Persist the compacted history right away (no-op on an unbound
     # conversation, e.g. in tests), so a crash cannot force a repeated
     # summary.
-    await ctx.conversation.checkpoint()
+    await ctx.checkpoint()
 
     return CompactionResult(
         summary=summary,

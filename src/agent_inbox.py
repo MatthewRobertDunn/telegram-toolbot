@@ -50,7 +50,6 @@ class SubagentStatus(StrEnum):
     RUNNING = "running"
     #: The run ended, but the record can be resumed by steering it.
     IDLE = "idle"
-    FAILED = "failed"
     # Parent-originated steering mail: not a subagent state at all.
     STEER = "steer"
 
@@ -59,7 +58,10 @@ class SubagentStatus(StrEnum):
 #: anything else (interim progress) gets no suffix - the sender is still
 #: alive. IDLE ends the run but stays resumable by steering, so it counts
 #: as an end state for receipts without being terminal for the record.
-RUN_END_STATES = frozenset({SubagentStatus.IDLE, SubagentStatus.FAILED})
+#: There is deliberately no FAILED: a subagent cannot fail permanently -
+#: an error is a message to the parent (carried in the receipt's result)
+#: and the record goes idle, resumable by steering.
+RUN_END_STATES = frozenset({SubagentStatus.IDLE})
 
 
 @dataclass

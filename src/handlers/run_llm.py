@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -114,9 +113,10 @@ def _receipt_summary(message: SubagentMessage) -> str:
     return summary
 
 
-async def _drain_inbox(conversation: Conversation,
-                       inbox: SubagentInbox | None,
-                       chat: ChatUpdateContext | None = None) -> None:
+async def _drain_inbox(ctx: AgentContext,
+                        conversation: Conversation,
+                        inbox: SubagentInbox | None,
+                        chat: ChatUpdateContext | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
@@ -130,9 +130,13 @@ async def _drain_inbox(conversation: Conversation,
     rather than losing it; ``contains_inbox_message`` makes that redelivery
     a no-op instead of a duplicate turn. If the checkpoint raises, the row
     survives.
+
+    Only the context's own conversation is checkpointed: a run on a scratch
+    history (impersonation clone, compaction summary) has no row to write.
     """
     if inbox is None:
         return
+    own = conversation is ctx.conversation
     while True:
         message = await inbox.dequeue()
         if message is None:
@@ -152,14 +156,15 @@ async def _drain_inbox(conversation: Conversation,
 
                 async def commit(message_ids) -> None:
                     user_message.add_telegram_message_id(message_ids)
-                    await conversation.checkpoint()
+                    if own:
+                        await ctx.checkpoint()
 
                 await atomic_call(
                     lambda: chat.messaging.send_collapsible(summary, body),
                     commit,
                 )
-            else:
-                await conversation.checkpoint()
+            elif own:
+                await ctx.checkpoint()
         await inbox.acknowledge(message)
 
 
@@ -192,7 +197,6 @@ class RunConfig:
     model: str | None = None
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
-    before_call: Callable[[AgentContext, Conversation], Awaitable[None]] | None = None
     stream_drafts: bool = True
     announce_tools: bool = True
 
@@ -384,14 +388,12 @@ async def _dispatch_tool_calls(ctx: AgentContext,
 
 
 async def run_llm(ctx: AgentContext,
-                  model: str | None = None,
-                  conversation: Conversation | None = None,
-                  tools: ToolSurface | None = None,
-                  inbox: SubagentInbox | None = None,
-                  before_call: Callable[[AgentContext, Conversation],
-                                        Awaitable[None]] | None = None,
-                  stream_drafts: bool = True,
-                  announce_tools: bool = True) -> str:
+                   model: str | None = None,
+                   conversation: Conversation | None = None,
+                   tools: ToolSurface | None = None,
+                   inbox: SubagentInbox | None = None,
+                   stream_drafts: bool = True,
+                   announce_tools: bool = True) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
     ``ctx`` may be the interactive parent context or a subagent's silent
@@ -403,17 +405,17 @@ async def run_llm(ctx: AgentContext,
     defaults to ctx.conversation; nested calls construct their own, whose
     fresh id becomes that request's x-opencode-session.
 
-    ``before_call`` is an optional pre-request hook called with the context
-    and conversation once per loop iteration, after the inbox drain and
-    before the request is built. Persistence is not its job - that is
-    conversation.checkpoint(), fired at the safe boundaries below - it is the
-    home for pre-request maintenance such as compaction. Not passed by
-    nested scratch runs.
+    Persistence is not this function's job: the context checkpoints its own
+    conversation row at the safe boundaries below (after each drained inbox
+    message and after each tool round), but only when the run is operating
+    on the context's own conversation. A run on a scratch history
+    (impersonation clone, compaction summary) has no row to write, so those
+    checkpoints are skipped by identity.
     """
     conversation = (conversation if conversation is not None
                     else ctx.conversation)
     cfg = RunConfig(model=model, conversation=conversation,
-                    tools=tools, inbox=inbox, before_call=before_call,
+                    tools=tools, inbox=inbox,
                     stream_drafts=stream_drafts,
                     announce_tools=announce_tools)
     settings = ctx.settings
@@ -423,10 +425,9 @@ async def run_llm(ctx: AgentContext,
     caps = _capabilities(ctx, cfg)
     await caps.streamer.start()
 
+    own = conversation is ctx.conversation
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat)
-        if cfg.before_call is not None:
-            await cfg.before_call(ctx, conversation)
+        await _drain_inbox(ctx, conversation, cfg.inbox, caps.announce_chat)
         message = await _one_completion(
             cfg, settings, caps.streamer,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
@@ -451,5 +452,7 @@ async def run_llm(ctx: AgentContext,
                                    caps.announce_chat)
         # Checkpoint the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
-        # an assistant tool_calls turn whose results already ran.
-        await conversation.checkpoint()
+        # an assistant tool_calls turn whose results already ran. Only the
+        # context's own conversation has a row to write.
+        if own:
+            await ctx.checkpoint()

@@ -12,7 +12,7 @@ import base64
 import copy
 import enum
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from messages import (CUSTOM, ConversationMessageType, add_telegram_ids,
@@ -92,38 +92,6 @@ class Conversation:
                          for message in (messages or [])]
         self.id = id or uuid.uuid4().hex
         self.max_images = max_images
-        # Persistence listeners (see add_checkpoint_listener). Deliberately
-        # not a dataclass field: the custom constructor owns initialisation,
-        # and listeners are injected after construction by whoever makes this
-        # conversation durable (persistence.conversation_repository).
-        self._checkpoint_listeners: list[
-            Callable[["Conversation"], Awaitable[None]]] = []
-        self._checkpoint_running = False
-
-    def add_checkpoint_listener(
-            self, hook: Callable[["Conversation"], Awaitable[None]]) -> None:
-        """Attach a listener fired by checkpoint(); an equal hook is only
-        attached once, so re-attaching is harmless."""
-        if hook not in self._checkpoint_listeners:
-            self._checkpoint_listeners.append(hook)
-
-    async def checkpoint(self) -> None:
-        """Fire the safe-boundary event: run every attached listener in
-        registration order.
-
-        A conversation with no listeners (a scratch history, e.g. an
-        impersonation clone or a compaction summary) is a no-op. A listener
-        failure stops the remaining listeners and propagates to the caller.
-        Re-entry raises RuntimeError: listeners must not checkpoint again.
-        """
-        if self._checkpoint_running:
-            raise RuntimeError('checkpoint re-entered')
-        self._checkpoint_running = True
-        try:
-            for hook in tuple(self._checkpoint_listeners):
-                await hook(self)
-        finally:
-            self._checkpoint_running = False
 
     def set_messages(self,
                      messages: Iterable[dict | ConversationMessage]) -> None:

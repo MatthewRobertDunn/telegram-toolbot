@@ -258,12 +258,22 @@ class SubagentSnapshotTest(unittest.TestCase):
 
     def test_subagent_gets_thread_settings_snapshot(self):
         from conversation import Conversation
+        from tools.subagent import SubagentRecord
         parent = mock_ctx(settings=UserSettings.default())
         parent.thread_data.settings = copy.deepcopy(
             parent.user_data.settings)
         parent.settings.model = 'thread-model'
-        sub = parent.new_subagent_context(Conversation())
-        self.assertEqual(sub.settings.model, 'thread-model')
+        parent.settings.temperature = 0.5
+        record = SubagentRecord(id='sub', description='Job', parent=parent,
+                                model='sub-model',
+                                conversation=Conversation())
+        sub = parent.new_subagent_context(record)
+        # Non-model settings are snapshotted from the thread...
+        self.assertEqual(sub.settings.temperature, 0.5)
+        # ...but the model is the subagent's own, from its record, so
+        # ctx.model is uniform while its source differs per entity.
+        self.assertEqual(sub.settings.model, 'sub-model')
+        self.assertEqual(sub.model, 'sub-model')
         sub.settings.model = 'child-model'
         self.assertEqual(parent.settings.model, 'thread-model')
 

@@ -265,10 +265,7 @@ class TestGenerationPersistence(unittest.TestCase):
     SAVE = 'persistence.conversation_store.save_conversation'
 
     def _bound_ctx(self):
-        from persistence.conversation_repository import ConversationRepository
-        repo = ConversationRepository(5, None)
-        return mock_ctx(user_id=5, bot=_Bot(),
-                        conversation=repo.new_conversation())
+        return mock_ctx(user_id=5, bot=_Bot(), conversation=[])
 
     def test_reply_commit_checkpoints_the_main_row(self):
         ctx = self._bound_ctx()
@@ -440,7 +437,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='the report'))
         # The drain (what run_llm does at the top of every iteration)...
-        await run_llm_mod._drain_inbox(conversation, inbox)
+        await run_llm_mod._drain_inbox(ctx, conversation, inbox)
         self.assertTrue(await inbox.empty())
         # ...then a /stop cancels the run: the committed turn survives.
         users = [m for m in conversation.messages if m['role'] == 'user']

@@ -291,7 +291,7 @@ async def impersonate_turn(ctx: ChatUpdateContext) -> None:
         ctx.conversation.add_user(
             response, telegram_message_ids=message_ids,
             message_type=ConversationMessageType.IMPERSONATION)
-        await ctx.conversation.checkpoint()
+        await ctx.checkpoint()
 
     await atomic_call(
         lambda: ctx.messaging.send_message(response, parse_mode='LLM'),

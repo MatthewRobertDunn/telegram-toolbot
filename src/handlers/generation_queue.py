@@ -144,7 +144,7 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
     async def commit(message_ids) -> None:
         ctx.conversation.add_assistant(
             gpt_response, telegram_message_ids=message_ids)
-        await ctx.conversation.checkpoint()
+        await ctx.checkpoint()
 
     await atomic_call(
         lambda: ctx.messaging.send_message(gpt_response,
@@ -230,7 +230,7 @@ async def _run_item(item: WorkItem) -> None:
         # assert.
         conversation = item.ctx.thread_data.conversation
         if conversation is not None:
-            await conversation.checkpoint()
+            await item.ctx.checkpoint()
     finally:
         item.done.set()
 
