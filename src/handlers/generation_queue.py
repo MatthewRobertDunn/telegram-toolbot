@@ -33,8 +33,6 @@ from typing import Any
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
 from chat_update_context import ChatUpdateContext
-from conversation import Conversation
-from persistence import conversation_store
 from tool_registry import PARENT, surface_for
 from .run_llm import run_llm
 
@@ -132,28 +130,26 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
         ctx.conversation.add_user(
             content, telegram_message_ids=telegram_message_id)
 
-    async def persist_main(conversation: Conversation) -> None:
-        """Write the main conversation row (agent None).
-
-        The hook run_llm calls after every durable step (drained inbox
-        message, tool-call round), so this thread's history tracks the
-        live conversation instead of only the job's final save.
-        """
-        await conversation_store.save_conversation(
-            ctx.user_id, ctx.message_thread_id, conversation)
-
+    # The thread's conversation checkpoints itself (it is attached to its
+    # row by the ConversationRepository that loaded/created it): run_llm
+    # checkpoints after every drained inbox message and tool round, and the
+    # reply commit below does too.
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),
-                                 inbox=get_main_inbox(ctx),
-                                 on_change=persist_main)
+                                 inbox=get_main_inbox(ctx))
 
-    # The reply is visible once Telegram accepts it, so the history
-    # row must not be lost to cancellation in that window.
+    # The reply is visible once Telegram accepts it, so the history row must
+    # not be lost to cancellation in that window: the commit checkpoints
+    # inside the atomic unit, so the shield also covers the persist.
+    async def commit(message_ids) -> None:
+        ctx.conversation.add_assistant(
+            gpt_response, telegram_message_ids=message_ids)
+        await ctx.checkpoint()
+
     await atomic_call(
         lambda: ctx.messaging.send_message(gpt_response,
                                            parse_mode='LLM'),
-        lambda message_ids: ctx.conversation.add_assistant(
-            gpt_response, telegram_message_ids=message_ids))
+        commit)
 
 
 async def _supervise(item: WorkItem) -> None:
@@ -226,17 +222,15 @@ async def _run_item(item: WorkItem) -> None:
             item.error = e
             logger.error('Queued work failed', exc_info=True)
         await _drop_dangling_thinking(item.ctx)
-        # Single persistence point: every dequeued job is persisted here -
-        # replies, /undo, /regenerate, /retry, /impersonate, /compact and
-        # parent wakeups alike. A wakeup with an empty inbox still rewrites
-        # the unchanged conversation, which is harmless. Only when the
-        # thread has a conversation: a bare context would trip
-        # ctx.conversation's assert.
+        # Trailing checkpoint: every dequeued job ends here - replies,
+        # /undo, /regenerate, /retry, /impersonate, /compact and parent
+        # wakeups alike. A wakeup with an empty inbox still rewrites the
+        # unchanged conversation, which is harmless. Only when the thread
+        # has a conversation: a bare context would trip ctx.conversation's
+        # assert.
         conversation = item.ctx.thread_data.conversation
         if conversation is not None:
-            await conversation_store.save_conversation(
-                item.ctx.user_id, item.ctx.message_thread_id,
-                conversation)
+            await item.ctx.checkpoint()
     finally:
         item.done.set()
 

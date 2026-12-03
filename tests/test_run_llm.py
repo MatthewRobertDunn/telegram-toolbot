@@ -336,10 +336,13 @@ class TestToolArgumentJson(unittest.IsolatedAsyncioTestCase):
 
 class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
     # The drain is the durable handoff point: a popped message is written
-    # into the conversation, the conversation is persisted (on_change),
+    # into the conversation, the conversation is checkpointed (persisted),
     # and only then is the durable queue row acknowledged. A failure at
     # any point before the acknowledge must leave the row in place so the
-    # message is redelivered instead of lost.
+    # message is redelivered instead of lost. The persist goes through the
+    # context, which owns the row.
+
+    SAVE = 'persistence.conversation_store.save_conversation'
 
     async def _inbox(self, message):
         # A unique address per test keeps this test's row from leaking into
@@ -354,20 +357,21 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=conversation)
         order: list = []
         original_acknowledge = MessageQueue.acknowledge
 
-        async def on_change(conversation):
+        async def fake_save(*args, **kwargs):
             order.append('persist')
 
         async def spy(self_q, message_id):
             order.append('ack')
             await original_acknowledge(self_q, message_id)
 
-        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
-            await run_llm_mod._drain_inbox(
-                conversation, inbox, on_change=on_change)
-        # add_inbox_message -> persist -> acknowledge, in that order.
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy), \
+                unittest.mock.patch(self.SAVE, fake_save):
+            await run_llm_mod._drain_inbox(ctx, conversation, inbox)
+        # add_inbox_message -> checkpoint -> acknowledge, in that order.
         self.assertEqual(order, ['persist', 'ack'])
         self.assertTrue(await inbox.empty())
         users = [m for m in conversation.messages if m['role'] == 'user']
@@ -388,16 +392,17 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
     async def test_already_delivered_message_is_dropped_without_a_turn(self):
         # A redelivery (row survived a crash after the save) is
         # recognized by queue id and dropped: acknowledge only, no
-        # on_change, no duplicate turn.
+        # checkpoint, no duplicate turn.
         message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='the report')
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=conversation)
         queue_id = message.queue_id
         assert queue_id is not None
         conversation.add_inbox_message(queue_id, 'the report')
-        on_change = unittest.mock.AsyncMock()
+        save = unittest.mock.AsyncMock()
         acknowledged: list = []
         original_acknowledge = MessageQueue.acknowledge
 
@@ -405,26 +410,27 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             acknowledged.append(message_id)
             await original_acknowledge(self_q, message_id)
 
-        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
-            await run_llm_mod._drain_inbox(
-                conversation, inbox, on_change=on_change)
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy), \
+                unittest.mock.patch(self.SAVE, save):
+            await run_llm_mod._drain_inbox(ctx, conversation, inbox)
         self.assertEqual(acknowledged, [queue_id])
-        on_change.assert_not_awaited()
+        save.assert_not_awaited()
         self.assertTrue(await inbox.empty())
         # No duplicate turn: only the pre-existing one.
         self.assertEqual(
             len([m for m in conversation.messages if m['role'] == 'user']), 1)
 
-    async def test_on_change_raising_skips_the_acknowledge(self):
-        # The hook failing (e.g. the DB write) must NOT consume the
+    async def test_checkpoint_raising_skips_the_acknowledge(self):
+        # A failing checkpoint (e.g. the DB write) must NOT consume the
         # message: the queue row survives so the next drain redelivers it.
-        message = SubagentMessage(id='abc', state=SubagentStatus.FAILED,
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
                                   description='T', result='boom report')
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
         conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=conversation)
 
-        async def on_change(conversation):
+        async def failing_save(*args, **kwargs):
             raise RuntimeError('db down')
 
         acknowledged: list = []
@@ -434,10 +440,10 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             acknowledged.append(message_id)
             await original_acknowledge(self_q, message_id)
 
-        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
+        with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy), \
+                unittest.mock.patch(self.SAVE, failing_save):
             with self.assertRaises(RuntimeError):
-                await run_llm_mod._drain_inbox(conversation, inbox,
-                                               on_change=on_change)
+                await run_llm_mod._drain_inbox(ctx, conversation, inbox)
         self.assertEqual(acknowledged, [])
         self.assertFalse(await inbox.empty())
         # The turn was staged (it is in the conversation being saved) but
@@ -446,7 +452,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(users), 1)
 
     async def test_receipt_ids_attach_before_the_save(self):
-        # The Telegram receipt is posted before on_change, so the saved
+        # The Telegram receipt is posted before the checkpoint, so the saved
         # conversation already carries the post's ids for /undo.
         ctx = mock_ctx(settings=SimpleNamespace(
             show_tool_output=True, model='m', temperature=1.0, top_p=0.95,
@@ -456,15 +462,16 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         inbox = await self._inbox(message)
         saved: list = []
 
-        async def on_change(conversation):
+        async def fake_save(user_id, thread_id, conversation, *args, **kwargs):
             saved.append(list(conversation.messages))
 
         async def fake_collapsible(title, body):
             return [77]
 
         ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
-        await run_llm_mod._drain_inbox(ctx.conversation, inbox,
-                                       chat=ctx, on_change=on_change)
+        with unittest.mock.patch(self.SAVE, fake_save):
+            await run_llm_mod._drain_inbox(ctx, ctx.conversation, inbox,
+                                           chat=ctx)
         self.assertEqual(saved, [list(ctx.conversation.messages)])
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertEqual(users[0]['custom']['telegram_message_ids'], [77])
@@ -484,8 +491,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(agent_inbox, 'TERMINAL_STATES'))
         self.assertIn(idle.state, RUN_END_STATES)
 
-    async def test_on_change_runs_after_tool_dispatch(self):
-        # The hook fires once per tool round, after the calls and their
+    async def test_checkpoint_runs_after_tool_dispatch(self):
+        # The checkpoint fires once per tool round, after the calls and their
         # results are in history, so a crash before the next completion
         # request cannot lose the round.
         calls: list = []
@@ -494,22 +501,24 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
             [_chunk('done')],
         ]
         rounds: list = []
+        conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=conversation)
 
-        async def on_change(conversation):
-            rounds.append([m.get('role') for m in conversation.messages])
+        async def fake_save(user_id, thread_id, conv, *args, **kwargs):
+            rounds.append([m.get('role') for m in conv.messages])
 
         tool_defs = [{"type": "function",
                       "function": {"name": "web_search", "parameters": {}}}]
         with unittest.mock.patch.object(
                 run_llm_mod, 'client',
-                _fake_client_calls(calls, streams)):
+                _fake_client_calls(calls, streams)), \
+                unittest.mock.patch(self.SAVE, fake_save):
             result = await run_llm_mod.run_llm(
-                mock_ctx(settings=SETTINGS, conversation=[]),
-                tools=ToolSurface(definitions=tool_defs, functions={}),
-                on_change=on_change)
+                ctx,
+                tools=ToolSurface(definitions=tool_defs, functions={}))
         self.assertEqual(result, 'done')
         self.assertEqual(len(calls), 2)
-        # One save per tool round, taken after the tool results landed.
+        # One checkpoint per tool round, taken after the tool results landed.
         self.assertEqual(rounds, [['assistant', 'tool']])
 
 

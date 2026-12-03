@@ -44,6 +44,7 @@ from telegram.ext import ContextTypes
 
 from conversation import Conversation
 from messaging import Messaging
+from persistence import conversation_store
 from skills_store import get_active_skills
 
 if TYPE_CHECKING:
@@ -121,13 +122,25 @@ class AgentContext:
     """
 
     def __init__(self, *, user_id: int, user_data: UserData,
-                 thread_data: ThreadData) -> None:
+                 thread_data: ThreadData,
+                  message_thread_id: int | None = None,
+                  subagent_id: str | None = None,
+                  description: str | None = None,
+                  status: str | None = None) -> None:
         self.user_id = user_id
         # Per-agent state. For a subagent this is its own UserData (settings
         # snapshot) plus its own ThreadData (its conversation), never the
         # parent's.
         self.user_data = user_data
         self.thread_data = thread_data
+        # Row identity and lifecycle fields - the only things that
+        # distinguish this context's conversation row. The main thread has
+        # no subagent id, no description and no status (its model comes from
+        # settings); a subagent carries all of them from its record.
+        self.message_thread_id = message_thread_id
+        self.subagent_id = subagent_id
+        self.description = description
+        self.status = status
 
     @property
     def conversation(self) -> "Conversation":
@@ -137,6 +150,29 @@ class AgentContext:
     @conversation.setter
     def conversation(self, value: "Conversation") -> None:
         self.thread_data.conversation = value
+
+    async def checkpoint(self) -> None:
+        """Persist this context's conversation row.
+
+        One function for both entity types: the row fields are carried by
+        the context and decided at construction, so there is no branching
+        here and no per-type checkpoint. Which columns the row keeps is a
+        persistence-layer concern (see ``save_conversation``).
+        """
+        await conversation_store.save_conversation(
+            self.user_id, self.message_thread_id, self.conversation,
+            self.subagent_id, status=self.status,
+            description=self.description, model=self.model)
+
+    async def set_status(self, status: str) -> None:
+        """Persist this row's status only.
+
+        Status-only: the payload is not trustworthy here (a cancelled or
+        failed run may have left a half-written tool round in memory), so
+        the last good payload already in sqlite is left untouched.
+        """
+        await conversation_store.update_subagent_status(
+            self.user_id, self.message_thread_id, self.subagent_id, status)
 
     @property
     def settings(self) -> "UserSettings":
@@ -157,6 +193,24 @@ class AgentContext:
         # the settings decorator then re-shares the new object).
         self.thread_data.settings_is_template = (
             value is not None and value is self.user_data.settings)
+
+    @property
+    def model(self) -> str | None:
+        """The model this context runs with.
+
+        One model per context, uniform across the main thread and
+        subagents: the main thread's comes from its settings, a subagent's
+        is set on its settings copy at construction from its record. The
+        row's ``model`` column is a subagent resume field and is handled
+        by the persistence layer, not here.
+
+        ``None`` before settings are loaded (a context whose row has not
+        been initialised): the main row's model column is discarded by the
+        store, so a checkpoint taken then is still correct.
+        """
+        if self.thread_data.settings is None and self.user_data.settings is None:
+            return None
+        return self.settings.model
 
 
 class ChatUpdateContext(AgentContext):
@@ -179,14 +233,14 @@ class ChatUpdateContext(AgentContext):
                  command_text: str,
                  command_name: str) -> None:
         super().__init__(user_id=user.id, user_data=user_data,
-                         thread_data=thread_data)
+                         thread_data=thread_data,
+                         message_thread_id=message_thread_id)
         self.update = update
         self.context = context
         self.bot = bot
         self.chat = chat
         self.user = user
         self.message = message
-        self.message_thread_id = message_thread_id
         self.command_text = command_text
         self.command_name = command_name
         self.messaging = Messaging(self)
@@ -223,14 +277,6 @@ class ChatUpdateContext(AgentContext):
         return self.user_data.settings is not None
 
     @property
-    def model(self) -> str:
-        return self.settings.model
-
-    @model.setter
-    def model(self, value: str) -> None:
-        self.settings.model = value
-
-    @property
     def system_prompt(self) -> str:
         base = self.settings.system_prompt
         parts = [base]
@@ -254,7 +300,7 @@ class ChatUpdateContext(AgentContext):
         return "\n\n".join(parts)
 
     def new_subagent_context(self,
-                             conversation: Conversation) -> AgentContext:
+                             record: "SubagentRecord") -> AgentContext:
         """Build the isolated context a subagent runs against.
 
         The clone deliberately shares no mutable state with the parent:
@@ -263,20 +309,38 @@ class ChatUpdateContext(AgentContext):
         and a deepcopy of the parent's effective settings. The
         parent thread's coordination state - inbox, conversation epoch,
         generation queue, subagents - and its sandbox
-        read marks are not reachable from here (fresh empty set), which is
-        what makes an accidental mutation impossible rather than merely
+        read marks are not reachable from here (fresh empty set), which
+        is what makes an accidental mutation impossible rather than merely
         discouraged.
+
+        The context carries the subagent's row fields from the record:
+        its id, description, model and initial status. The settings copy
+        gets ``model`` set to the subagent's effective model, so
+        ``ctx.model`` is uniform across the main thread and subagents -
+        there is one model per context, and it is the model that context
+        runs with. ``status`` is updated by the run's status wrapper, so
+        it is the single writer of the row's status column.
         """
         effective = self.thread_data.settings
         if effective is None:
             effective = self.user_data.settings
+        settings = (copy.deepcopy(effective)
+                    if effective is not None else None)
+        if settings is not None:
+            # A legacy/restored row with no model falls back to the current
+            # subagent model setting rather than running with no model.
+            settings.model = record.model or getattr(
+                effective, 'subagent_model', None)
         return AgentContext(
             user_id=self.user_id,
             user_data=UserData(),
+            message_thread_id=self.message_thread_id,
+            subagent_id=record.id,
+            description=record.description,
+            status=str(record.status),
             thread_data=ThreadData(
-                conversation=conversation,
-                settings=(copy.deepcopy(effective)
-                          if effective is not None else None),
+                conversation=record.conversation,
+                settings=settings,
             ),
         )
 

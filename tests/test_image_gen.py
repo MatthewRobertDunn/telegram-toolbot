@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -223,7 +224,10 @@ class TestSubagentVariant(unittest.IsolatedAsyncioTestCase):
             return self.STORED_PATH, None
 
         send = unittest.mock.AsyncMock()
-        ctx = mock_ctx().new_subagent_context(Conversation())
+        record = SimpleNamespace(id='sub', description='Job',
+                                 model='m', status='running',
+                                 conversation=Conversation())
+        ctx = mock_ctx().new_subagent_context(record)  # type: ignore[arg-type]
         with unittest.mock.patch.object(image_gen, 'generate_image', fake_generate):
             with unittest.mock.patch.object(Messaging, 'send_image', send):
                 with unittest.mock.patch.object(

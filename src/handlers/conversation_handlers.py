@@ -285,12 +285,17 @@ async def impersonate_turn(ctx: ChatUpdateContext) -> None:
     # The real conversation gets the bare text as a tagged user turn so
     # /regenerate can redo this flow, with the posted ids attached so
     # /undo can delete it from the chat too. Atomic keeps /stop from
-    # tearing the post away from its history row.
+    # tearing the post away from its history row; the commit checkpoints
+    # inside the same unit, so the row lands with the visible post.
+    async def commit(message_ids) -> None:
+        ctx.conversation.add_user(
+            response, telegram_message_ids=message_ids,
+            message_type=ConversationMessageType.IMPERSONATION)
+        await ctx.checkpoint()
+
     await atomic_call(
         lambda: ctx.messaging.send_message(response, parse_mode='LLM'),
-        lambda message_ids: ctx.conversation.add_user(
-            response, telegram_message_ids=message_ids,
-            message_type=ConversationMessageType.IMPERSONATION))
+        commit)
 
 
 @command('compact', 'Compact the conversation context', usage=COMPACT_USAGE)

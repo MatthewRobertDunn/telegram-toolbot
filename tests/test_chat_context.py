@@ -21,6 +21,7 @@ from chat_update_context import (AgentContext,
                                  create_chat_update_context)
 from conversation import Conversation
 from mock_context import mock_ctx
+from tools.subagent import SubagentRecord
 
 SETTINGS = SimpleNamespace(
     show_tool_output=True, model='m', temperature=1.0, top_p=0.95,
@@ -35,8 +36,14 @@ def _parent() -> ChatUpdateContext:
     return ctx
 
 
+def _record(ctx: ChatUpdateContext,
+            conversation: Conversation | None = None):
+    return SubagentRecord(id='sub1', description='Job', parent=ctx,
+                          model='sub-m', conversation=conversation)
+
+
 def _child(ctx: ChatUpdateContext) -> AgentContext:
-    return ctx.new_subagent_context(Conversation())
+    return ctx.new_subagent_context(_record(ctx))
 
 
 def _ptb_pair(store: dict, thread_id) -> ChatUpdateContext:
@@ -78,7 +85,7 @@ class TestSubagentContextIsolation(unittest.TestCase):
     def test_subagent_state_is_independent(self):
         parent = _parent()
         own = Conversation()
-        child = parent.new_subagent_context(own)
+        child = parent.new_subagent_context(_record(parent, own))
         self.assertIsNot(child.user_data, parent.user_data)
         self.assertIsNot(child.thread_data, parent.thread_data)
         child.thread_data.conversation_epoch = 99
@@ -90,14 +97,18 @@ class TestSubagentContextIsolation(unittest.TestCase):
         self.assertNotIn('subagent thought',
                          [m.get('content')
                           for m in parent.conversation.messages])
-        child2 = _child(parent)
+        child2 = parent.new_subagent_context(_record(parent, Conversation()))
         self.assertIsNot(child2.conversation, own)
 
     def test_settings_are_a_snapshot(self):
         parent = _parent()
         child = _child(parent)
         self.assertIsNot(child.settings, parent.settings)
-        self.assertEqual(child.settings.model, parent.settings.model)
+        # The subagent runs its own model (from its record), not the
+        # parent's: ctx.model is uniform, its source is not.
+        self.assertEqual(child.settings.model, 'sub-m')
+        self.assertEqual(child.model, 'sub-m')
+        self.assertEqual(parent.model, 'm')
         child.settings.model = 'changed'
         self.assertEqual(parent.settings.model, 'm')
 
@@ -105,12 +116,16 @@ class TestSubagentContextIsolation(unittest.TestCase):
         # The silent context is the tool-facing contract: identity plus the
         # agent's own state. Growing it is a deliberate decision (and a
         # review of whether the new member is truly chat-agnostic), never
-        # an accident.
+        # an accident. ``checkpoint``/``set_status`` are here because the
+        # context owns its conversation row; the row fields are what the
+        # row needs, not chat capabilities.
         public = {name for name in dir(_child(_parent()))
                   if not name.startswith('_')}
         self.assertEqual(
             public, {'user_id', 'user_data', 'thread_data',
-                     'conversation', 'settings'})
+                     'conversation', 'settings', 'model',
+                     'message_thread_id', 'subagent_id', 'description',
+                     'status', 'checkpoint', 'set_status'})
 
 
 class TestThreadKeyedStorage(unittest.TestCase):

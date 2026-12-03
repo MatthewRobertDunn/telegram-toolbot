@@ -286,6 +286,10 @@ async def _run_compaction(
     # so its session id survives compaction.
     ctx.conversation.set_messages(
         [head, {'role': 'user', 'content': checkpoint}])
+    # Persist the compacted history right away (no-op on an unbound
+    # conversation, e.g. in tests), so a crash cannot force a repeated
+    # summary.
+    await ctx.checkpoint()
 
     return CompactionResult(
         summary=summary,

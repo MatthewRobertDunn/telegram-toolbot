@@ -51,7 +51,15 @@ class ConversationStore(AsyncSQLiteStore):
         NULL ``subagent_id`` for the main row, and SQLite never treats
         two NULLs as conflicting, so REPLACE would duplicate the
         unthreaded main row instead of replacing it.
+
+        The ``model`` column is a subagent resume field: it is written
+        only for subagent rows, because the main thread's model lives in
+        the settings table and is never read back from the conversation
+        row. ``status`` and ``description`` are likewise NULL for the
+        main row.
         """
+        if subagent_id is None:
+            model = None
         db = await self._ready()
         cursor = await db.execute(
             'UPDATE conversations SET payload = ?, status = ?, '

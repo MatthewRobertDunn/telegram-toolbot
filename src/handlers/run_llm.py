@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -114,11 +113,10 @@ def _receipt_summary(message: SubagentMessage) -> str:
     return summary
 
 
-async def _drain_inbox(conversation: Conversation,
-                       inbox: SubagentInbox | None,
-                       chat: ChatUpdateContext | None = None,
-                       on_change: Callable[[Conversation], Awaitable[None]]
-                       | None = None) -> None:
+async def _drain_inbox(ctx: AgentContext,
+                        conversation: Conversation,
+                        inbox: SubagentInbox | None,
+                        chat: ChatUpdateContext | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
@@ -127,13 +125,18 @@ async def _drain_inbox(conversation: Conversation,
     show_tool_output on, each message is also posted as a collapsible receipt
     linked to the injected turn.
 
-    Ordering invariant: ``on_change`` persists the conversation *before*
+    Ordering invariant: the conversation is checkpointed (persisted) *before*
     ``acknowledge`` deletes the queue row, so a crash redelivers the message
     rather than losing it; ``contains_inbox_message`` makes that redelivery
-    a no-op instead of a duplicate turn. If the hook raises, the row survives.
+    a no-op instead of a duplicate turn. If the checkpoint raises, the row
+    survives.
+
+    Only the context's own conversation is checkpointed: a run on a scratch
+    history (impersonation clone, compaction summary) has no row to write.
     """
     if inbox is None:
         return
+    own = conversation is ctx.conversation
     while True:
         message = await inbox.dequeue()
         if message is None:
@@ -145,16 +148,23 @@ async def _drain_inbox(conversation: Conversation,
             user_message = conversation.add_inbox_message(
                 queue_id, message.format())
             if chat is not None and chat.settings.show_tool_output:
-                # Post the receipt BEFORE persisting so the Telegram ids are
-                # in the payload we are about to write.
+                # Post the receipt and persist in one atomic unit, so the
+                # Telegram ids are part of the payload the checkpoint writes
+                # and a visible receipt is always already stored.
                 summary = _receipt_summary(message)
                 body = message.result or f"({message.state})"
+
+                async def commit(message_ids) -> None:
+                    user_message.add_telegram_message_id(message_ids)
+                    if own:
+                        await ctx.checkpoint()
+
                 await atomic_call(
                     lambda: chat.messaging.send_collapsible(summary, body),
-                    user_message.add_telegram_message_id,
+                    commit,
                 )
-            if on_change is not None:
-                await on_change(conversation)
+            elif own:
+                await ctx.checkpoint()
         await inbox.acknowledge(message)
 
 
@@ -187,7 +197,6 @@ class RunConfig:
     model: str | None = None
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
-    on_change: Callable[[Conversation], Awaitable[None]] | None = None
     stream_drafts: bool = True
     announce_tools: bool = True
 
@@ -379,14 +388,12 @@ async def _dispatch_tool_calls(ctx: AgentContext,
 
 
 async def run_llm(ctx: AgentContext,
-                  model: str | None = None,
-                  conversation: Conversation | None = None,
-                  tools: ToolSurface | None = None,
-                  inbox: SubagentInbox | None = None,
-                  on_change: Callable[[Conversation], Awaitable[None]]
-                  | None = None,
-                  stream_drafts: bool = True,
-                  announce_tools: bool = True) -> str:
+                   model: str | None = None,
+                   conversation: Conversation | None = None,
+                   tools: ToolSurface | None = None,
+                   inbox: SubagentInbox | None = None,
+                   stream_drafts: bool = True,
+                   announce_tools: bool = True) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
     ``ctx`` may be the interactive parent context or a subagent's silent
@@ -398,17 +405,17 @@ async def run_llm(ctx: AgentContext,
     defaults to ctx.conversation; nested calls construct their own, whose
     fresh id becomes that request's x-opencode-session.
 
-    ``on_change`` is an optional persistence hook called with the
-    conversation whenever it has grown something worth keeping: after each
-    drained inbox message (before that message's queue row is
-    acknowledged, so a failed save redelivers instead of losing mail) and
-    after each tool-call round (so the calls and their results survive a
-    crash before the next completion request).
+    Persistence is not this function's job: the context checkpoints its own
+    conversation row at the safe boundaries below (after each drained inbox
+    message and after each tool round), but only when the run is operating
+    on the context's own conversation. A run on a scratch history
+    (impersonation clone, compaction summary) has no row to write, so those
+    checkpoints are skipped by identity.
     """
     conversation = (conversation if conversation is not None
                     else ctx.conversation)
     cfg = RunConfig(model=model, conversation=conversation,
-                    tools=tools, inbox=inbox, on_change=on_change,
+                    tools=tools, inbox=inbox,
                     stream_drafts=stream_drafts,
                     announce_tools=announce_tools)
     settings = ctx.settings
@@ -418,9 +425,9 @@ async def run_llm(ctx: AgentContext,
     caps = _capabilities(ctx, cfg)
     await caps.streamer.start()
 
+    own = conversation is ctx.conversation
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat,
-                           cfg.on_change)
+        await _drain_inbox(ctx, conversation, cfg.inbox, caps.announce_chat)
         message = await _one_completion(
             cfg, settings, caps.streamer,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
@@ -443,8 +450,9 @@ async def run_llm(ctx: AgentContext,
             return NO_CONTENT_MESSAGE
         await _dispatch_tool_calls(ctx, conversation, message, tool_map,
                                    caps.announce_chat)
-        # Persist the tool round (calls plus results) before asking the
+        # Checkpoint the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
-        # an assistant tool_calls turn whose results already ran.
-        if cfg.on_change is not None:
-            await cfg.on_change(conversation)
+        # an assistant tool_calls turn whose results already ran. Only the
+        # context's own conversation has a row to write.
+        if own:
+            await ctx.checkpoint()
