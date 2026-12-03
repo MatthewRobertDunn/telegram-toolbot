@@ -13,9 +13,10 @@ A subagent's state outlives its task:
   record can be resumed by steering it.
 * ``failed``  - the run raised; the record is kept for inspection only.
 
-The initial conversation and every final one are written to
-``persistence.conversation_store``, and inbox mail goes through a
-``SubagentInbox``, a thin wrapper over the thread's sqlite
+Each conversation checkpoints itself to its row in
+``persistence.conversation_store`` (attached by the
+``ConversationRepository`` that created or loaded it), and inbox mail goes
+through a ``SubagentInbox``, a thin wrapper over the thread's sqlite
 ``MessageQueue``. On thread init ``restore_subagents`` rebuilds the
 records and resumes ``running`` rows; queued mail needs no load step, so
 a restart loses no work.
@@ -39,6 +40,7 @@ from chat_update_context import AgentContext, ChatUpdateContext
 from conversation import Conversation
 from handlers.run_llm import run_llm
 from persistence import conversation_store
+from persistence.conversation_repository import ConversationRepository
 from tool_registry import BOTH, PARENT, SUBAGENT, agent_tool, surface_for
 
 logger = logging.getLogger(__name__)
@@ -234,23 +236,27 @@ async def _persist_status(parent: ChatUpdateContext, record: SubagentRecord,
         parent.user_id, parent.message_thread_id, record.id, str(status))
 
 
+def _repository(parent: ChatUpdateContext, record: SubagentRecord,
+                model: str | None) -> ConversationRepository:
+    """The repository for the record's row: subagent id plus the fields the
+    row carries. Every site building it must agree on the fields (notably
+    model), so the conversation is always loaded with the same identity."""
+    effective_model = record.model if record.model is not None else model
+    return ConversationRepository(
+        parent.user_id, parent.message_thread_id,
+        subagent_id=record.id, status=str(SubagentStatus.RUNNING),
+        description=record.description, model=effective_model)
+
+
 async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
                         model: str | None) -> None:
     conversation = record.conversation
     assert conversation is not None
 
-    async def on_change(conv: Conversation) -> None:
-        """Keep the RUNNING row current so a crash mid-run loses no rounds.
-
-        Called by run_llm after each drained inbox message (before that
-        message is acknowledged) and after every tool-call round, so the
-        persisted payload always matches the work that has already run.
-        """
-        await conversation_store.save_conversation(
-            parent.user_id, parent.message_thread_id, conv, record.id,
-            status=str(SubagentStatus.RUNNING), description=record.description,
-            model=record.model if record.model is not None else model)
-
+    # The conversation checkpoints itself to the record's row (attached by
+    # the ConversationRepository that loaded/created it): run_llm fires a
+    # checkpoint after every drained inbox message and tool round, so a
+    # crash mid-run loses no completed rounds.
     token = _current_subagent.set(record)
     inbox = record.inbox
     assert inbox is not None
@@ -266,7 +272,6 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
             conversation=conversation,
             tools=surface_for(SUBAGENT),
             inbox=inbox,
-            on_change=on_change,
             stream_drafts=False,
             announce_tools=False,
         )
@@ -316,11 +321,9 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
 
     record.finish(SubagentStatus.IDLE)
     record.result = result
-    await conversation_store.save_conversation(
-        parent.user_id, parent.message_thread_id, conversation,
-        record.id, status=str(SubagentStatus.IDLE),
-        description=record.description,
-        model=record.model if record.model is not None else model)
+    # The payload was checkpointed through the run (the final reply is only
+    # in record.result, never in history), so only the status changes here.
+    await _persist_status(parent, record, SubagentStatus.IDLE)
     # The run is over: drop the in-memory history. sqlite is the source
     # of truth, so a steer reloads exactly what was persisted.
     record.conversation = None
@@ -382,7 +385,11 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
              if old.status is not SubagentStatus.RUNNING]
     while len(subs) >= MAX_RECORDS and ended:
         del subs[ended.pop(0)]
-    conversation = Conversation([
+    repo = ConversationRepository(
+        ctx.user_id, ctx.message_thread_id, subagent_id=sid,
+        status=str(SubagentStatus.RUNNING), description=description,
+        model=effective_model)
+    conversation = repo.new_conversation([
         {"role": "system",
          "content": f"{SUBAGENT_SYSTEM_PROMPT}\n\nTask: {description}"},
         {"role": "user", "content": prompt},
@@ -398,10 +405,7 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
     # Persist the initial row before the task exists: a crash during the
     # first round then leaves a resumable (running) record, not a ghost the
     # parent has already been told about.
-    await conversation_store.save_conversation(
-        ctx.user_id, ctx.message_thread_id, conversation, sid,
-        status=str(SubagentStatus.RUNNING), description=description,
-        model=effective_model)
+    await conversation.checkpoint()
     subs[sid] = record
     record.task = asyncio.create_task(
         _run_subagent(ctx, record, model=effective_model))
@@ -484,8 +488,7 @@ async def subagent_steer(ctx: ChatUpdateContext, id: str,
     if resuming:
         conversation = record.conversation
         if conversation is None:
-            conversation = await conversation_store.load_conversation(
-                ctx.user_id, ctx.message_thread_id, record.id)
+            conversation = await _repository(ctx, record, record.model).load()
         if conversation is None:
             return f"Error: subagent {id} has no saved conversation."
         record.conversation = conversation
@@ -568,21 +571,27 @@ async def restore_subagents(ctx: ChatUpdateContext) -> None:
                 status = SubagentStatus(str(row['status']))
             except ValueError:
                 status = SubagentStatus.IDLE
+            model = row['model']
+            model = str(model) if model is not None else None
+            description = str(row['description'] or '')
             conversation = None
             if status is SubagentStatus.RUNNING:
-                conversation = await conversation_store.load_conversation(
-                    ctx.user_id, ctx.message_thread_id, sid)
+                # Load through the record's repository so the resumed run's
+                # conversation checkpoints back to the same row.
+                conversation = await ConversationRepository(
+                    ctx.user_id, ctx.message_thread_id, subagent_id=sid,
+                    status=str(status), description=description,
+                    model=model).load()
                 if conversation is None:
                     # An unreadable payload cannot be resumed; keep the
                     # record visible as idle rather than crashing the init.
                     status = SubagentStatus.IDLE
-            model = row['model']
             subs[sid] = SubagentRecord(
                 id=sid,
-                description=str(row['description'] or ''),
+                description=description,
                 parent=ctx,
                 conversation=conversation,
-                model=str(model) if model is not None else None,
+                model=model,
                 status=status,
                 inbox=SubagentInbox(
                     address(ctx.user_id, ctx.message_thread_id, sid)),

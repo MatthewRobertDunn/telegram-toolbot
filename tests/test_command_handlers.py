@@ -44,13 +44,16 @@ def _isolated_stores():
     """Stub the persistence layer so @handler's init_conversation and the
     handlers' saves never touch the real database."""
     stack = ExitStack()
-    stack.enter_context(mock.patch.object(
-        command_handlers, 'save_conversation', mock.AsyncMock()))
+    # The ConversationRepository calls the store module's functions, so
+    # patching the module attributes keeps both init and /start off sqlite.
     stack.enter_context(mock.patch(
-        'handlers.middleware.load_settings',
+        'persistence.conversation_store.save_conversation',
+        mock.AsyncMock()))
+    stack.enter_context(mock.patch(
+        'persistence.conversation_store.load_conversation',
         mock.AsyncMock(return_value=None)))
     stack.enter_context(mock.patch(
-        'handlers.middleware.load_conversation',
+        'handlers.middleware.load_settings',
         mock.AsyncMock(return_value=None)))
     stack.enter_context(mock.patch(
         'handlers.middleware.save_settings', mock.AsyncMock()))
@@ -319,8 +322,9 @@ class StartRestartTest(unittest.IsolatedAsyncioTestCase):
 
         save_mock = mock.AsyncMock(
             side_effect=lambda *a, **k: order.append('save'))
-        with mock.patch.object(command_handlers, 'save_conversation',
-                               save_mock), \
+        with mock.patch(
+                'persistence.conversation_store.save_conversation',
+                save_mock), \
                 mock.patch.object(ctx.messaging, 'send_message', send), \
                 mock.patch('tools.subagent.cancel_all_subagents',
                            side_effect=RuntimeError('kaboom')), \

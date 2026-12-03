@@ -1,6 +1,7 @@
 """Unit tests for background subagents (no network)."""
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -22,6 +23,8 @@ from conversation import Conversation, ConversationMessageType
 from messaging import Messaging
 from mock_context import mock_ctx
 from persistence import conversation_store
+import persistence.conversation_repository as repo_mod
+from persistence.conversation_repository import ConversationRepository
 from tool_registry import PARENT, SUBAGENT, ToolSurface, all_tools, surface_for
 from tool_registration import register_tools
 from tools import subagent as subagent_mod
@@ -85,8 +88,26 @@ def _fake_store(**overrides) -> tuple[Any, SimpleNamespace]:
     )
     for name, value in overrides.items():
         setattr(fake, name, value)
-    return unittest.mock.patch.object(subagent_mod, 'conversation_store',
-                                      fake), fake
+    # The ConversationRepository module holds its own reference to the
+    # store module, so patch both: subagent_mod's (status updates,
+    # loads) and the repository's (payload saves).
+    stack = contextlib.ExitStack()
+    stack.enter_context(unittest.mock.patch.object(
+        subagent_mod, 'conversation_store', fake))
+    stack.enter_context(unittest.mock.patch.object(
+        repo_mod, 'conversation_store', fake))
+    return stack, fake
+
+
+def _bound_conversation(parent, sid: str = 'sub1',
+                        description: str = 'Job',
+                        model: str | None = 'sub-m') -> Conversation:
+    """A conversation attached to the record's row, as subagent_start
+    builds it (repository.new_conversation)."""
+    return ConversationRepository(
+        parent.user_id, parent.message_thread_id, subagent_id=sid,
+        status=str(SubagentStatus.RUNNING), description=description,
+        model=model).new_conversation()
 
 
 def _chunk(content=None):
@@ -225,9 +246,12 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.result, 'done')
         # The run is over: sqlite keeps the history, the record drops it.
         self.assertIsNone(record.conversation)
-        store.save_conversation.assert_awaited_once()
-        self.assertEqual(store.save_conversation.call_args.kwargs['status'],
-                         'idle')
+        # No payload save on completion (the payload was checkpointed during
+        # the run); only the status flips to idle.
+        store.save_conversation.assert_not_awaited()
+        store.update_subagent_status.assert_awaited_once()
+        self.assertEqual(
+            store.update_subagent_status.call_args.args[3], 'idle')
 
     async def test_completion_persists_and_notifies_idle(self):
         parent = _ctx()
@@ -242,9 +266,10 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
             await subagent_mod._run_subagent(parent, record, model='m')
 
         self.assertIs(record.status, SubagentStatus.IDLE)
-        store.save_conversation.assert_awaited_once()
-        self.assertEqual(store.save_conversation.call_args.kwargs['status'],
-                         'idle')
+        store.save_conversation.assert_not_awaited()
+        store.update_subagent_status.assert_awaited_once()
+        self.assertEqual(
+            store.update_subagent_status.call_args.args[3], 'idle')
         receipt = notify.call_args.args[1]
         self.assertIs(receipt.state, SubagentStatus.IDLE)
         self.assertEqual(receipt.result, 'done')
@@ -303,35 +328,31 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.result, 'half done')
 
 
-class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
-    # _run_subagent hands run_llm an on_change hook that persists the
-    # RUNNING row mid-run, so every completed round survives a crash and
-    # the record resumes from the last persisted payload.
+class TestRunSubagentCheckpoints(unittest.IsolatedAsyncioTestCase):
+    # The record's conversation is attached to its row by the repository
+    # that created it, so run_llm's checkpoints persist the RUNNING row
+    # mid-run: every completed round survives a crash and the record
+    # resumes from the last persisted payload. The run end is a status-only
+    # update - the payload was already checkpointed.
 
-    async def test_mid_run_change_persists_the_running_row(self):
+    async def test_mid_run_checkpoint_persists_the_running_row(self):
         parent = _ctx()
-        conversation = Conversation()
+        conversation = _bound_conversation(parent, model='sub-m')
         record = _record(parent, conversation=conversation)
-        # record.model stays None: the hook must fall back to the run's model.
-        captured: dict = {}
 
         async def fake_run_llm(ctx, **kwargs):
-            captured['on_change'] = kwargs['on_change']
             conversation.add_tool('round output', 'c1')
-            await kwargs['on_change'](conversation)
+            await conversation.checkpoint()
             return 'done'
 
         store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm',
-                                        fake_run_llm), \
-            unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()), \
-            store_patch:
+                                        fake_run_llm),             unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()),             store_patch:
             await subagent_mod._run_subagent(parent, record, model='sub-m')
 
-        self.assertIsNotNone(captured['on_change'])
-        # Two writes: the RUNNING one from the hook, then the final IDLE.
-        self.assertEqual(store.save_conversation.await_count, 2)
+        # One payload write: the mid-run checkpoint, still RUNNING.
+        store.save_conversation.assert_awaited_once()
         mid = store.save_conversation.await_args_list[0]
         self.assertEqual(mid.args[:2], (parent.user_id,
                                         parent.message_thread_id))
@@ -340,74 +361,69 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mid.kwargs['status'], 'running')
         self.assertEqual(mid.kwargs['description'], 'Job')
         self.assertEqual(mid.kwargs['model'], 'sub-m')
-        final = store.save_conversation.await_args_list[1]
-        self.assertEqual(final.kwargs['status'], 'idle')
-
-    async def test_mid_run_change_keeps_the_record_model(self):
-        parent = _ctx()
-        conversation = Conversation()
-        record = _record(parent, conversation=conversation, model='own-m')
-
-        async def fake_run_llm(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
-            return 'done'
-
-        store_patch, store = _fake_store()
-        with unittest.mock.patch.object(subagent_mod, 'run_llm',
-                                        fake_run_llm), \
-            unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()), \
-            store_patch:
-            await subagent_mod._run_subagent(parent, record, model='other-m')
-
-        # The record's own model wins, so a resume keeps using it.
+        # The run end only flips the status.
+        store.update_subagent_status.assert_awaited_once()
         self.assertEqual(
-            store.save_conversation.await_args_list[0].kwargs['model'],
-            'own-m')
+            store.update_subagent_status.call_args.args[3], 'idle')
 
-    async def test_completion_saves_idle_and_drops_the_history(self):
+    def test_repository_prefers_the_record_model(self):
+        # A resumed run must keep the model the row was written with, so
+        # the repository falls back to the record's own model.
         parent = _ctx()
-        conversation = Conversation()
+        record = _record(parent, model='own-m')
+        repo = subagent_mod._repository(parent, record, 'other-m')
+        self.assertEqual(repo.model, 'own-m')
+        other = _record(parent, sid='sub2', model=None)
+        self.assertEqual(
+            subagent_mod._repository(parent, other, 'other-m').model,
+            'other-m')
+
+    async def test_completion_updates_status_only_and_drops_the_history(self):
+        parent = _ctx()
+        conversation = _bound_conversation(parent, model='m')
         record = _record(parent, conversation=conversation)
 
         async def fake_run_llm(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
+            await conversation.checkpoint()
             return 'done'
 
         store_patch, store = _fake_store()
         with unittest.mock.patch.object(subagent_mod, 'run_llm',
-                                        fake_run_llm), \
-            unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()), \
-            store_patch:
+                                        fake_run_llm),             unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()),             store_patch:
             await subagent_mod._run_subagent(parent, record, model='m')
 
         self.assertIs(record.status, SubagentStatus.IDLE)
         self.assertEqual(record.result, 'done')
         # sqlite keeps the history; the record drops it.
         self.assertIsNone(record.conversation)
-        self.assertEqual(store.save_conversation.await_args_list[-1].kwargs[
-            'status'], 'idle')
+        # Exactly one payload write (the mid-run checkpoint): the end of
+        # the run does not write the payload again.
+        store.save_conversation.assert_awaited_once()
+        self.assertEqual(
+            store.save_conversation.await_args_list[0].kwargs['status'],
+            'running')
+        store.update_subagent_status.assert_awaited_once()
+        self.assertEqual(
+            store.update_subagent_status.call_args.args[3], 'idle')
 
     async def test_cancelled_run_uses_a_status_only_update(self):
         parent = _ctx()
-        conversation = Conversation()
+        conversation = _bound_conversation(parent, model='m')
         record = _record(parent, conversation=conversation)
         started = asyncio.Event()
 
         async def hanging(ctx, **kwargs):
             # A round completes, then the task hangs until stopped: the
-            # mid-run save is the only payload write of the run.
-            await kwargs['on_change'](conversation)
+            # mid-run checkpoint is the only payload write of the run.
+            await conversation.checkpoint()
             started.set()
             await asyncio.sleep(60)
             return 'never'
 
         store_patch, store = _fake_store()
-        with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging), \
-            unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()), \
-            store_patch:
+        with unittest.mock.patch.object(subagent_mod, 'run_llm', hanging),             unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()),             store_patch:
             task = asyncio.create_task(
                 subagent_mod._run_subagent(parent, record, model='m'))
             await started.wait()
@@ -429,18 +445,16 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_persists_failed_status(self):
         parent = _ctx()
-        conversation = Conversation()
+        conversation = _bound_conversation(parent, model='m')
         record = _record(parent, conversation=conversation)
 
         async def boom(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
+            await conversation.checkpoint()
             raise RuntimeError('kaboom')
 
         store_patch, store = _fake_store()
-        with unittest.mock.patch.object(subagent_mod, 'run_llm', boom), \
-            unittest.mock.patch.object(subagent_mod, '_notify_parent',
-                                       unittest.mock.AsyncMock()), \
-            store_patch:
+        with unittest.mock.patch.object(subagent_mod, 'run_llm', boom),             unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                       unittest.mock.AsyncMock()),             store_patch:
             await subagent_mod._run_subagent(parent, record, model='m')
 
         self.assertIs(record.status, SubagentStatus.FAILED)

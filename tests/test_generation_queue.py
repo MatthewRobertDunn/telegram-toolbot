@@ -257,27 +257,33 @@ class TestGenerateResponse(unittest.TestCase):
 
 
 class TestGenerationPersistence(unittest.TestCase):
-    # The main conversation row is written through the durable
-    # conversation store (agent None): from the on_change hook run_llm
-    # gets, and from the queue item's final save.
+    # The main conversation row is written when the conversation
+    # checkpoints: the reply commit inside generate_response and the queue
+    # item's trailing checkpoint. The conversation is attached to its row by
+    # the ConversationRepository that created or loaded it.
 
     SAVE = 'persistence.conversation_store.save_conversation'
 
-    def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
-            self):
-        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+    def _bound_ctx(self):
+        from persistence.conversation_repository import ConversationRepository
+        repo = ConversationRepository(5, None)
+        return mock_ctx(user_id=5, bot=_Bot(),
+                        conversation=repo.new_conversation())
+
+    def test_reply_commit_checkpoints_the_main_row(self):
+        ctx = self._bound_ctx()
         with mock.patch.object(gq, 'run_llm',
-                               mock.AsyncMock(return_value='answer')) as run, \
-                mock.patch(self.SAVE) as save:
+                               mock.AsyncMock(return_value='answer')),                 mock.patch(self.SAVE) as save:
             asyncio.run(gq.generate_response(ctx, 'hello'))
-            on_change = run.call_args.kwargs['on_change']
-            self.assertIsNotNone(on_change)
-            # What run_llm calls after each drained message / tool round.
-            asyncio.run(on_change(ctx.conversation))
-        save.assert_awaited_with(5, None, ctx.conversation)
+        # The assistant reply was persisted with the thread's identity.
+        self.assertTrue(save.await_count >= 1)
+        args, _ = save.call_args
+        self.assertEqual((args[0], args[1]), (5, None))
+        self.assertIs(args[2], ctx.conversation)
+        self.assertEqual(args[2].messages[-1]['role'], 'assistant')
 
     def test_worker_persists_the_main_row_via_conversation_store(self):
-        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+        ctx = self._bound_ctx()
 
         async def job():
             ctx.conversation.add_user('hello')

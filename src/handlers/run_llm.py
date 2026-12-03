@@ -116,9 +116,7 @@ def _receipt_summary(message: SubagentMessage) -> str:
 
 async def _drain_inbox(conversation: Conversation,
                        inbox: SubagentInbox | None,
-                       chat: ChatUpdateContext | None = None,
-                       on_change: Callable[[Conversation], Awaitable[None]]
-                       | None = None) -> None:
+                       chat: ChatUpdateContext | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
@@ -127,10 +125,11 @@ async def _drain_inbox(conversation: Conversation,
     show_tool_output on, each message is also posted as a collapsible receipt
     linked to the injected turn.
 
-    Ordering invariant: ``on_change`` persists the conversation *before*
+    Ordering invariant: the conversation is checkpointed (persisted) *before*
     ``acknowledge`` deletes the queue row, so a crash redelivers the message
     rather than losing it; ``contains_inbox_message`` makes that redelivery
-    a no-op instead of a duplicate turn. If the hook raises, the row survives.
+    a no-op instead of a duplicate turn. If the checkpoint raises, the row
+    survives.
     """
     if inbox is None:
         return
@@ -145,16 +144,22 @@ async def _drain_inbox(conversation: Conversation,
             user_message = conversation.add_inbox_message(
                 queue_id, message.format())
             if chat is not None and chat.settings.show_tool_output:
-                # Post the receipt BEFORE persisting so the Telegram ids are
-                # in the payload we are about to write.
+                # Post the receipt and persist in one atomic unit, so the
+                # Telegram ids are part of the payload the checkpoint writes
+                # and a visible receipt is always already stored.
                 summary = _receipt_summary(message)
                 body = message.result or f"({message.state})"
+
+                async def commit(message_ids) -> None:
+                    user_message.add_telegram_message_id(message_ids)
+                    await conversation.checkpoint()
+
                 await atomic_call(
                     lambda: chat.messaging.send_collapsible(summary, body),
-                    user_message.add_telegram_message_id,
+                    commit,
                 )
-            if on_change is not None:
-                await on_change(conversation)
+            else:
+                await conversation.checkpoint()
         await inbox.acknowledge(message)
 
 
@@ -187,7 +192,7 @@ class RunConfig:
     model: str | None = None
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
-    on_change: Callable[[Conversation], Awaitable[None]] | None = None
+    before_call: Callable[[AgentContext, Conversation], Awaitable[None]] | None = None
     stream_drafts: bool = True
     announce_tools: bool = True
 
@@ -383,8 +388,8 @@ async def run_llm(ctx: AgentContext,
                   conversation: Conversation | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
-                  on_change: Callable[[Conversation], Awaitable[None]]
-                  | None = None,
+                  before_call: Callable[[AgentContext, Conversation],
+                                        Awaitable[None]] | None = None,
                   stream_drafts: bool = True,
                   announce_tools: bool = True) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
@@ -398,17 +403,17 @@ async def run_llm(ctx: AgentContext,
     defaults to ctx.conversation; nested calls construct their own, whose
     fresh id becomes that request's x-opencode-session.
 
-    ``on_change`` is an optional persistence hook called with the
-    conversation whenever it has grown something worth keeping: after each
-    drained inbox message (before that message's queue row is
-    acknowledged, so a failed save redelivers instead of losing mail) and
-    after each tool-call round (so the calls and their results survive a
-    crash before the next completion request).
+    ``before_call`` is an optional pre-request hook called with the context
+    and conversation once per loop iteration, after the inbox drain and
+    before the request is built. Persistence is not its job - that is
+    conversation.checkpoint(), fired at the safe boundaries below - it is the
+    home for pre-request maintenance such as compaction. Not passed by
+    nested scratch runs.
     """
     conversation = (conversation if conversation is not None
                     else ctx.conversation)
     cfg = RunConfig(model=model, conversation=conversation,
-                    tools=tools, inbox=inbox, on_change=on_change,
+                    tools=tools, inbox=inbox, before_call=before_call,
                     stream_drafts=stream_drafts,
                     announce_tools=announce_tools)
     settings = ctx.settings
@@ -419,8 +424,9 @@ async def run_llm(ctx: AgentContext,
     await caps.streamer.start()
 
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat,
-                           cfg.on_change)
+        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat)
+        if cfg.before_call is not None:
+            await cfg.before_call(ctx, conversation)
         message = await _one_completion(
             cfg, settings, caps.streamer,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
@@ -443,8 +449,7 @@ async def run_llm(ctx: AgentContext,
             return NO_CONTENT_MESSAGE
         await _dispatch_tool_calls(ctx, conversation, message, tool_map,
                                    caps.announce_chat)
-        # Persist the tool round (calls plus results) before asking the
+        # Checkpoint the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
         # an assistant tool_calls turn whose results already ran.
-        if cfg.on_change is not None:
-            await cfg.on_change(conversation)
+        await conversation.checkpoint()

@@ -4,9 +4,8 @@ import functools
 import logging
 
 from chat_update_context import ChatUpdateContext
-from persistence.conversation_store import load_conversation
+from persistence.conversation_repository import ConversationRepository
 from persistence.settings_store import load_settings, save_settings
-from conversation import Conversation
 from user_settings import UserSettings
 
 logger = logging.getLogger(__name__)
@@ -107,8 +106,11 @@ async def init_conversation(ctx: ChatUpdateContext):
             ctx.thread_data.settings = per_thread
     if ctx.thread_data.conversation is None:
         logger.info('Initializing conversation for user %d', ctx.user_id)
-        ctx.conversation = await load_conversation(
-            ctx.user_id, ctx.message_thread_id) or Conversation()
+        # The repository owns this row's identity: load() returns the stored
+        # conversation already attached for checkpointing, new_conversation()
+        # the fresh one.
+        repo = ConversationRepository(ctx.user_id, ctx.message_thread_id)
+        ctx.conversation = await repo.load() or repo.new_conversation()
     ctx.conversation.set_system_head(ctx.system_prompt)
     # Rebuild this thread's subagent records from sqlite (once per thread;
     # the function guards itself). Imported locally to avoid a cycle.
