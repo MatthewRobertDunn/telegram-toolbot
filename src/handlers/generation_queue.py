@@ -36,6 +36,7 @@ from chat_update_context import ChatUpdateContext
 from conversation import Conversation
 from persistence import conversation_store
 from tool_registry import PARENT, surface_for
+from .presenter import TelegramPresenter
 from .run_llm import run_llm
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,10 @@ async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),
                                  inbox=get_main_inbox(ctx),
-                                 on_change=persist_main)
+                                 on_change=persist_main,
+                                 presenter=TelegramPresenter(
+                                     ctx,
+                                     thinking=ctx.settings.thinking_keep))
 
     # The reply is visible once Telegram accepts it, so the history
     # row must not be lost to cancellation in that window.

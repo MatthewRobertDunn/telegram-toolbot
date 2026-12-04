@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from handlers import run_llm as run_llm_mod
+from handlers.presenter import NullPresenter, TelegramPresenter
 from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
                           address, bump_conversation_epoch, clear_main_inbox,
                           get_main_inbox)
@@ -1026,14 +1027,16 @@ class TestAnnounceTools(unittest.IsolatedAsyncioTestCase):
         ctx.user_data.settings = SimpleNamespace(  # type: ignore[assignment]
             show_tool_output=True, model='m', temperature=1.0, top_p=0.95)
         send = unittest.mock.AsyncMock(return_value=[9])
+        run_ctx = ctx.detached_context(Conversation())
         with unittest.mock.patch.object(
                 run_llm_mod, 'client', fake_client), \
             unittest.mock.patch.object(Messaging, 'send_json', send):
             result = await run_llm_mod.run_llm(
-                ctx.detached_context(Conversation()),
+                run_ctx,
                 tools=ToolSurface(definitions=tool_defs,
                                   functions={'t': fake_tool}),
-                announce_tools=announce)
+                presenter=(NullPresenter() if not announce
+                           else TelegramPresenter(run_ctx)))
         return result, send
 
     async def test_subagent_turns_stay_silent(self):
@@ -1062,7 +1065,8 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         send = unittest.mock.AsyncMock(return_value=[9])
         ctx.messaging.send_collapsible = send
         await run_llm_mod._drain_inbox(
-            conversation, inbox, ctx if announce else None)
+            conversation, inbox,
+            presenter=TelegramPresenter(ctx) if announce else None)
         return conversation, send
 
     @staticmethod

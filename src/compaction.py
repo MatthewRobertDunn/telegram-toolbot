@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from chat_update_context import ChatUpdateContext
 from conversation import Conversation
+from handlers.presenter import TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
                               run_llm)
 from messages import tool_call_ids
@@ -254,13 +255,18 @@ async def _run_compaction(
     if on_start is not None:
         await on_start()
 
+    # The summary is a nested run on its own scratch conversation, so it gets a
+    # detached context and a presenter that streams to the user but does not
+    # post kept thinking (the summary has no reasoning to keep anyway).
+    run_ctx = ctx.detached_context(Conversation([
+        {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
+        {'role': 'user',
+         'content': f'Conversation transcript:\n\n{split.older_text}'
+                    f'\n\n{SUMMARY_PROMPT}'},
+    ]))
     summary = await run_llm(
-        ctx.detached_context(Conversation([
-            {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
-            {'role': 'user',
-             'content': f'Conversation transcript:\n\n{split.older_text}'
-                        f'\n\n{SUMMARY_PROMPT}'},
-        ])))
+        run_ctx,
+        presenter=TelegramPresenter(run_ctx, thinking=False))
     summary = (summary or '').strip()
     if not summary or summary in (NO_RESPONSE_MESSAGE, NO_CONTENT_MESSAGE):
         raise CompactionError('Compaction failed: no summary was produced.')

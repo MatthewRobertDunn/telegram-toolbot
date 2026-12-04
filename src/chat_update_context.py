@@ -79,12 +79,6 @@ class ThreadData:
     generation_queue: asyncio.Queue | None = None
     main_inbox: "SubagentInbox | None" = None
     conversation_epoch: int = 0
-    # True for the interactive per-update context - the user's main loop -
-    # False for detached nested runs (compaction, impersonation) and
-    # subagents. run_llm consults it when deciding whether to post kept
-    # thinking blocks to the chat: only the main loop's thinking is
-    # user-facing, so a nested run reusing this ctx must not spam it.
-    main_loop: bool = False
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
     # One-shot guard: the thread's subagent records are restored from
     # sqlite once, on the first init_conversation.
@@ -391,7 +385,6 @@ def create_chat_update_context(
     effective = update.effective_message
     thread_id = getattr(effective, 'message_thread_id', None)
     thread_data = _thread_data_for(threads, thread_id)
-    thread_data.main_loop = True
     text = message.text or message.caption or ''
     return ChatUpdateContext(
         update=update,

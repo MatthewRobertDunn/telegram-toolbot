@@ -190,6 +190,7 @@ class TestImpersonate(unittest.TestCase):
             ctx = mock_ctx(
                 user_id=5, bot=bot, conversation=conversation,
                 settings=SimpleNamespace(system_prompt='sys', user_profile=None,
+                                         show_tool_output=False,
                                          thinking_keep=keep_thinking))
             ctx.messaging.run_with_typing = lambda coro: coro
 

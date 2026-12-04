@@ -17,6 +17,7 @@ from handlers.generation_queue import (
     submit_task,
 )
 from handlers.impersonate_prompt import IMPERSONATE_PROMPT
+from handlers.presenter import TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
                               run_llm)
 from messages import iter_parts, telegram_ids_of
@@ -276,7 +277,13 @@ async def impersonate_turn(ctx: ChatUpdateContext) -> None:
     """
     clone = ctx.conversation.clone_for_impersonation(IMPERSONATE_PROMPT)
 
-    response = (await run_llm(ctx.detached_context(clone))
+    # Impersonation runs on a detached clone of the conversation, so it gets
+    # its own context and a presenter that streams to the user but does not
+    # post kept thinking: the fake turn is the user's, not the assistant's.
+    run_ctx = ctx.detached_context(clone)
+    response = (await run_llm(run_ctx,
+                              presenter=TelegramPresenter(run_ctx,
+                                                           thinking=False))
                 or '').strip()
     if not response or response in (NO_RESPONSE_MESSAGE, NO_CONTENT_MESSAGE):
         await ctx.messaging.send_message('Impersonation failed: the model produced nothing usable.')
