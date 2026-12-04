@@ -130,15 +130,15 @@ async def _drain_inbox(conversation: Conversation,
             user_message = conversation.add_inbox_message(
                 queue_id, message.format())
             if presenter is not None:
-                # Bind both to locals: pyright narrows ``message`` past the
-                # None check, but does not carry that narrowing into a
-                # closure that outlives the next loop iteration.
+                # Bind ``message`` to a local: pyright narrows it past the
+                # None check but does not carry that narrowing into a closure
+                # that outlives the next loop iteration. add_telegram_message_id
+                # no-ops on empty/None ids, so the presenter's [] is fine.
                 mail = message
                 sink = user_message
                 await atomic_call(
                     lambda: presenter.inbox_message(mail),
-                    lambda ids: sink.add_telegram_message_id(ids)
-                    if ids else None,
+                    lambda ids: sink.add_telegram_message_id(ids),
                 )
             if on_change is not None:
                 await on_change(conversation)
@@ -285,10 +285,10 @@ async def _dispatch_tool_calls(ctx: AgentContext,
         logger.info("tool call: %s(%s)", name, args)
         # The announcement and the id attachment run as one cancellation
         # unit, so a cancelled post still lands on the assistant message.
+        # add_telegram_message_id no-ops on empty/None ids.
         await atomic_call(
             lambda: presenter.tool_call(name, args),
-            lambda ids: assistant_message.add_telegram_message_id(ids)
-            if ids else None,
+            lambda ids: assistant_message.add_telegram_message_id(ids),
         )
         result = await execute_tool_call(ctx, tc, tool_map)
         if isinstance(result, ToolCallResult):
