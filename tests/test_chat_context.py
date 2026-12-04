@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from agent_inbox import SubagentInbox
 from agent_context import (SubagentContext,
                                  AgentContext,
-                                 AgentData,
-                                 create_agent_context)
+                                 AgentData)
+from context_factory import create_agent_context
 from conversation import Conversation
 from mock_context import mock_ctx
 from user_settings import UserSettings

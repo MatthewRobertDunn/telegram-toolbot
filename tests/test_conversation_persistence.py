@@ -18,7 +18,7 @@ from persistence.conversation_store import (
 )
 from persistence.settings_store import SettingsStore, save_settings
 from conversation import Conversation, MAX_IMAGES
-from agent_context import create_agent_context
+from context_factory import create_agent_context
 from user_settings import UserSettings
 
 

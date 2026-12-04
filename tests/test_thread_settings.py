@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import persistence.settings_store as settings_store
 from persistence.settings_store import load_settings, save_settings
 from persistence.settings_store import SettingsStore
-from agent_context import create_agent_context
+from context_factory import create_agent_context
 from handlers import middleware
 from mock_context import mock_ctx
 from user_settings import UserSettings
