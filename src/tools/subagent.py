@@ -80,7 +80,6 @@ class SubagentRecord:
     inbox: SubagentInbox | None = None
     task: asyncio.Task | None = None
     status: SubagentStatus = SubagentStatus.RUNNING
-    result: str | None = None
     notified: bool = False
     started_at: float = field(default_factory=time.monotonic)
     ended_at: float | None = None
@@ -284,14 +283,13 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
                     parent,
                     SubagentMessage(id=record.id, state=SubagentStatus.IDLE,
                                     description=record.description,
-                                    result=record.result or ''))
+                                    result=''))
             except Exception:
                 logger.warning('subagent stop notification failed',
                                exc_info=True)
         raise
     except Exception as e:
         record.finish(SubagentStatus.FAILED)
-        record.result = f"Subagent error: {e}"
         record.conversation = None
         await _persist_status(parent, record, SubagentStatus.FAILED)
         # Log the failure whoever owns the user-visible notice: the
@@ -314,7 +312,6 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
         _current_subagent.reset(token)
 
     record.finish(SubagentStatus.IDLE)
-    record.result = result
     await conversation_store.save_conversation(
         parent.user_id, parent.message_thread_id, conversation,
         record.id, status=str(SubagentStatus.IDLE),
