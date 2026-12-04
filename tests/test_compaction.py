@@ -194,7 +194,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         async def fake_run_llm(ctx, **kwargs):
-            calls.append(kwargs)
+            calls.append((ctx, kwargs))
             return 'THE SUMMARY'
 
         with unittest.mock.patch.object(compaction, 'run_llm', fake_run_llm):
@@ -209,8 +209,8 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
                              ctx.conversation))
 
         self.assertEqual(len(calls), 1)
-        self.assertIsNone(calls[0].get('tools'))
-        request = calls[0]['conversation']
+        self.assertIsNone(calls[0][1].get('tools'))
+        request = calls[0][0].conversation
         self.assertEqual(request[0]['role'], 'system')
         self.assertIn('first question', request[1]['content'])
         self.assertIn(compaction.SUMMARY_PROMPT, request[1]['content'])

@@ -263,7 +263,6 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
         result = await run_llm(
             parent.new_subagent_context(conversation),
             model=model,
-            conversation=conversation,
             tools=surface_for(SUBAGENT),
             inbox=inbox,
             on_change=on_change,

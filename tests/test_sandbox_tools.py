@@ -1174,7 +1174,7 @@ class TestToolResultImageContract(unittest.IsolatedAsyncioTestCase):
                 thinking_keep=False)
             conversation = Conversation()
             result = await run_llm_mod.run_llm(
-                ctx, conversation=conversation,
+                ctx.detached_context(conversation),
                 tools=ToolSurface(definitions=tool_defs,
                                   functions={'read_image': media.read_image}))
 

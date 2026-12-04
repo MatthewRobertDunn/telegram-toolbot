@@ -176,9 +176,9 @@ class RunConfig:
     """Everything one run_llm call can vary.
 
     run_llm's keyword arguments map onto this one-for-one; the phases take
-    the config object instead. ``conversation`` is resolved before
-    construction (the caller's argument, or ctx.conversation), so the
-    phases never see a None.
+    the config object instead. ``conversation`` is always ``ctx.conversation``
+    - the caller owns which conversation a run sees by building a detached
+    context - so the phases never see a None.
     """
 
     # No default: the resolved history is not optional, and every
@@ -225,13 +225,12 @@ def _capabilities(ctx: AgentContext, cfg: RunConfig) -> _Capabilities:
                            if chat is not None and cfg.stream_drafts
                            else NullDraftSink())
     announce_chat = chat if cfg.announce_tools else None
-    # Thinking is chat-facing only for the main loop: a run on its own
-    # scratch history (compaction's summary conversation, the
-    # impersonation clone) reuses the interactive ctx, and its thinking
-    # must not be posted to the chat or recorded on a history that is
-    # about to be discarded.
+    # Thinking is chat-facing only for the main loop: a nested run (compaction's
+    # summary conversation, the impersonation clone) is a detached context
+    # whose main_loop is False, and a subagent loop has no chat at all.
+    # Respects /thinking_keep.
     think_chat = (chat if chat is not None
-                  and cfg.conversation is ctx.conversation
+                  and ctx.thread_data.main_loop
                   and ctx.settings.thinking_keep else None)
     return _Capabilities(streamer=streamer, announce_chat=announce_chat,
                          think_chat=think_chat)
@@ -380,7 +379,6 @@ async def _dispatch_tool_calls(ctx: AgentContext,
 
 async def run_llm(ctx: AgentContext,
                   model: str | None = None,
-                  conversation: Conversation | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
                   on_change: Callable[[Conversation], Awaitable[None]]
@@ -389,14 +387,20 @@ async def run_llm(ctx: AgentContext,
                   announce_tools: bool = True) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
+    ``ctx`` carries everything this run needs: its conversation
+    (``ctx.conversation``), its settings, and - for an interactive context -
+    the chat to present to. Nested calls that must not touch the caller's
+    history build a detached context (see
+    ``ChatUpdateContext.detached_context``) holding their own conversation,
+    whose fresh id becomes this request's x-opencode-session. The main loop
+    passes its own context unchanged.
+
     ``ctx`` may be the interactive parent context or a subagent's silent
     one; chat interaction (drafts, announcements, receipts) simply does not
     happen without an interactive context. tools is a ToolSurface (see
     tool_registry.surface_for); None means no tools. A hallucinated name
     outside the surface gets 'Unknown tool'. inbox, when given, is drained
-    at the top of every iteration - the only injection point. conversation
-    defaults to ctx.conversation; nested calls construct their own, whose
-    fresh id becomes that request's x-opencode-session.
+    at the top of every iteration - the only injection point.
 
     ``on_change`` is an optional persistence hook called with the
     conversation whenever it has grown something worth keeping: after each
@@ -405,9 +409,7 @@ async def run_llm(ctx: AgentContext,
     after each tool-call round (so the calls and their results survive a
     crash before the next completion request).
     """
-    conversation = (conversation if conversation is not None
-                    else ctx.conversation)
-    cfg = RunConfig(model=model, conversation=conversation,
+    cfg = RunConfig(model=model, conversation=ctx.conversation,
                     tools=tools, inbox=inbox, on_change=on_change,
                     stream_drafts=stream_drafts,
                     announce_tools=announce_tools)
@@ -419,7 +421,7 @@ async def run_llm(ctx: AgentContext,
     await caps.streamer.start()
 
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat,
+        await _drain_inbox(cfg.conversation, cfg.inbox, caps.announce_chat,
                            cfg.on_change)
         message = await _one_completion(
             cfg, settings, caps.streamer,
@@ -430,7 +432,7 @@ async def run_llm(ctx: AgentContext,
             return NO_RESPONSE_MESSAGE
 
         if caps.think_chat is not None:
-            await _maybe_post_thinking(conversation, caps.think_chat,
+            await _maybe_post_thinking(cfg.conversation, caps.think_chat,
                                        message.reasoning_content)
         if not message.tool_calls or not cfg.offer_tools:
             if message.tool_calls:
@@ -441,10 +443,10 @@ async def run_llm(ctx: AgentContext,
             if message.reasoning_content:
                 return message.reasoning_content
             return NO_CONTENT_MESSAGE
-        await _dispatch_tool_calls(ctx, conversation, message, tool_map,
+        await _dispatch_tool_calls(ctx, cfg.conversation, message, tool_map,
                                    caps.announce_chat)
         # Persist the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
         # an assistant tool_calls turn whose results already ran.
         if cfg.on_change is not None:
-            await cfg.on_change(conversation)
+            await cfg.on_change(cfg.conversation)

@@ -255,13 +255,12 @@ async def _run_compaction(
         await on_start()
 
     summary = await run_llm(
-        ctx,
-        conversation=Conversation([
+        ctx.detached_context(Conversation([
             {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
             {'role': 'user',
              'content': f'Conversation transcript:\n\n{split.older_text}'
                         f'\n\n{SUMMARY_PROMPT}'},
-        ]))
+        ])))
     summary = (summary or '').strip()
     if not summary or summary in (NO_RESPONSE_MESSAGE, NO_CONTENT_MESSAGE):
         raise CompactionError('Compaction failed: no summary was produced.')

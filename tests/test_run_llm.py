@@ -101,17 +101,20 @@ class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
     async def test_session_id_comes_from_whichever_conversation_is_in_play(
             self):
         # Requests against ctx.conversation all carry its id; a nested
-        # call with its own Conversation (subagent, compaction) must not
-        # share the parent chat's session id. Its message list is used
-        # as given, so in-place appends stay visible to the caller.
+        # call on a detached context (subagent, compaction) must not share
+        # the parent chat's session id. The detached context holds the
+        # conversation it was given, so in-place appends stay visible to
+        # whoever owns that conversation.
         ctx = mock_ctx(settings=SETTINGS, conversation=[])
         captured: dict = {}
 
         async def call(conversation=None) -> str:
+            run_ctx = (ctx if conversation is None
+                       else ctx.detached_context(conversation))
             with unittest.mock.patch.object(
                     run_llm_mod, 'client',
                     _fake_client(captured, [_chunk('reply')])):
-                await run_llm_mod.run_llm(ctx, conversation=conversation)
+                await run_llm_mod.run_llm(run_ctx)
             return captured['extra_headers']['x-opencode-session']
 
         # Two requests against ctx.conversation: the id is stable.
@@ -120,8 +123,8 @@ class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, second)
         self.assertEqual(first, ctx.conversation.id)
 
-        # An explicit conversation supplies a fresh id whose messages are
-        # sent as given, and a different conversation changes the header.
+        # A detached context supplies a fresh id for its own conversation,
+        # and a different conversation changes the header.
         conversation = Conversation([{'role': 'user', 'content': 'parent'}])
         parent = await call(conversation)
         self.assertNotEqual(parent, ctx.conversation.id)
@@ -260,7 +263,7 @@ class TestThinkingMessages(unittest.IsolatedAsyncioTestCase):
         with unittest.mock.patch.object(
                 run_llm_mod, 'client',
                 _fake_client({}, [_chunk('reply', reasoning='trace')])):
-            result = await run_llm_mod.run_llm(ctx, conversation=clone)
+            result = await run_llm_mod.run_llm(ctx.detached_context(clone))
         self.assertEqual(result, 'reply')
         self.assertEqual(posted, [])
         self.assertEqual(len(clone), 1)

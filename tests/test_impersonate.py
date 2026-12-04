@@ -121,13 +121,13 @@ class TestImpersonate(unittest.TestCase):
         async def fake_run_llm(context, **kwargs):
             # run_llm mutates the conversation it is handed during a tool
             # loop; the real history must not feel any of it.
-            captured.update(kwargs)
-            kwargs['conversation'].add_assistant('pollution')
+            captured['context'] = context
+            context.conversation.add_assistant('pollution')
             return 'as the user would'
         with mock.patch.object(conversation_handlers, 'run_llm',
                                fake_run_llm):
             asyncio.run(impersonate_command(ctx))
-        clone = captured['conversation']
+        clone = captured['context'].conversation
         self.assertIsNot(clone, ctx.conversation)
         # New identity: the clone is a separate session, like subagents.
         self.assertNotEqual(clone.id, ctx.conversation.id)
@@ -144,12 +144,12 @@ class TestImpersonate(unittest.TestCase):
         captured = {}
 
         async def fake_run_llm(context, **kwargs):
-            captured.update(kwargs)
+            captured['context'] = context
             return 'as the user would'
         with mock.patch.object(conversation_handlers, 'run_llm',
                                fake_run_llm):
             asyncio.run(impersonate_command(ctx))
-        clone = captured['conversation']
+        clone = captured['context'].conversation
         self.assertEqual(_roles(clone), ['user', 'user'])
         # The appended turn is exactly the impersonation prompt.
         self.assertEqual(clone.messages[-1]['content'], IMPERSONATE_PROMPT)

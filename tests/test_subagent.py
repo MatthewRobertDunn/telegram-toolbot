@@ -1030,7 +1030,7 @@ class TestAnnounceTools(unittest.IsolatedAsyncioTestCase):
                 run_llm_mod, 'client', fake_client), \
             unittest.mock.patch.object(Messaging, 'send_json', send):
             result = await run_llm_mod.run_llm(
-                ctx, conversation=Conversation(),
+                ctx.detached_context(Conversation()),
                 tools=ToolSurface(definitions=tool_defs,
                                   functions={'t': fake_tool}),
                 announce_tools=announce)

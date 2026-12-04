@@ -276,7 +276,7 @@ async def impersonate_turn(ctx: ChatUpdateContext) -> None:
     """
     clone = ctx.conversation.clone_for_impersonation(IMPERSONATE_PROMPT)
 
-    response = (await run_llm(ctx, conversation=clone)
+    response = (await run_llm(ctx.detached_context(clone))
                 or '').strip()
     if not response or response in (NO_RESPONSE_MESSAGE, NO_CONTENT_MESSAGE):
         await ctx.messaging.send_message('Impersonation failed: the model produced nothing usable.')

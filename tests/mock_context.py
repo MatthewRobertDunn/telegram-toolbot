@@ -40,7 +40,7 @@ def mock_ctx(*, user_id: int = 1, bot=None,
         user=message.from_user,
         message=message,  # type: ignore[arg-type]
         user_data=UserData(),
-        thread_data=ThreadData(),
+        thread_data=ThreadData(main_loop=True),
         message_thread_id=message_thread_id,
         command_text='',
         command_name='')

@@ -79,6 +79,12 @@ class ThreadData:
     generation_queue: asyncio.Queue | None = None
     main_inbox: "SubagentInbox | None" = None
     conversation_epoch: int = 0
+    # True for the interactive per-update context - the user's main loop -
+    # False for detached nested runs (compaction, impersonation) and
+    # subagents. run_llm consults it when deciding whether to post kept
+    # thinking blocks to the chat: only the main loop's thinking is
+    # user-facing, so a nested run reusing this ctx must not spam it.
+    main_loop: bool = False
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
     # One-shot guard: the thread's subagent records are restored from
     # sqlite once, on the first init_conversation.
@@ -280,6 +286,44 @@ class ChatUpdateContext(AgentContext):
             ),
         )
 
+    def detached_context(self,
+                         conversation: "Conversation") -> "ChatUpdateContext":
+        """A clone for a nested run that must not touch this thread's state.
+
+        Unlike ``new_subagent_context`` (which isolates a subagent from its
+        parent), this shares the user: same ``user_data`` (sandbox read marks,
+        settings template), same chat, same messaging handle, so a nested run
+        streams to the user and its tools act for the same user. What it does
+        *not* share is the thread's coordination state - the generation
+        queue, inbox, epoch and subagent records all live on a fresh
+        ``ThreadData`` - so a nested run cannot deadlock or corrupt them.
+
+        The clone's own conversation is the one it was given (a fresh session
+        id becomes this run's ``x-opencode-session``), and its settings are a
+        copy of this thread's effective settings: ``AgentContext.settings``
+        resolves ``thread_data.settings`` first, so leaving it ``None`` would
+        silently fall back to the user template instead of the threaded
+        chat's own settings.
+        """
+        thread_data = ThreadData(
+            conversation=conversation,
+            settings=(copy.deepcopy(self.thread_data.settings)
+                      if self.thread_data.settings is not None else None),
+        )
+        return ChatUpdateContext(
+            update=self.update,
+            context=self.context,
+            bot=self.bot,
+            chat=self.chat,
+            user=self.user,
+            message=self.message,
+            user_data=self.user_data,
+            thread_data=thread_data,
+            message_thread_id=self.message_thread_id,
+            command_text=self.command_text,
+            command_name=self.command_name,
+        )
+
 
 def _ensure_user_data(user_data_dict: dict) -> tuple[UserData, dict]:
     """Fetch (or lazily create) this user's state inside PTB's per-user
@@ -347,6 +391,7 @@ def create_chat_update_context(
     effective = update.effective_message
     thread_id = getattr(effective, 'message_thread_id', None)
     thread_data = _thread_data_for(threads, thread_id)
+    thread_data.main_loop = True
     text = message.text or message.caption or ''
     return ChatUpdateContext(
         update=update,
