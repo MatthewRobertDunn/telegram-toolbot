@@ -8,6 +8,13 @@ from mock_context import mock_ctx
 from tokens import TOKENS_PER_CHAR, token_count
 from transcript import message_to_text
 
+# compact_context builds a TelegramPresenter for the summary run, which reads
+# ctx.settings; every context here is an interactive main-loop context.
+from types import SimpleNamespace
+SETTINGS = SimpleNamespace(
+    show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
+    thinking_keep=False)
+
 
 def _text(tokens: int) -> str:
     """A string that token_count() estimates at exactly `tokens` tokens."""
@@ -190,11 +197,11 @@ class TestSplitForCompaction(unittest.TestCase):
 class TestCompactContext(unittest.IsolatedAsyncioTestCase):
 
     async def test_compacts_and_rebuilds_conversation(self):
-        ctx = mock_ctx(conversation=_big_conversation())
+        ctx = mock_ctx(conversation=_big_conversation(), settings=SETTINGS)
         calls = []
 
         async def fake_run_llm(ctx, **kwargs):
-            calls.append(kwargs)
+            calls.append((ctx, kwargs))
             return 'THE SUMMARY'
 
         with unittest.mock.patch.object(compaction, 'run_llm', fake_run_llm):
@@ -209,8 +216,8 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
                              ctx.conversation))
 
         self.assertEqual(len(calls), 1)
-        self.assertIsNone(calls[0].get('tools'))
-        request = calls[0]['conversation']
+        self.assertIsNone(calls[0][1].get('tools'))
+        request = calls[0][0].conversation
         self.assertEqual(request[0]['role'], 'system')
         self.assertIn('first question', request[1]['content'])
         self.assertIn(compaction.SUMMARY_PROMPT, request[1]['content'])
@@ -229,7 +236,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
             {'role': 'user', 'content': _text(16_000) + ' question'},
             {'role': 'assistant', 'content': _text(16_000) + ' answer'},
         ]
-        ctx = mock_ctx(conversation=conversation)
+        ctx = mock_ctx(conversation=conversation, settings=SETTINGS)
 
         async def fake_run_llm(ctx, **kwargs):
             return 'THE SUMMARY'
@@ -246,7 +253,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
             {'role': 'system', 'content': 'prompt'},
             {'role': 'user', 'content': 'hi'},
         ]
-        ctx = mock_ctx(conversation=conversation)
+        ctx = mock_ctx(conversation=conversation, settings=SETTINGS)
 
         async def fail_run_llm(ctx, **kwargs):
             self.fail('run_llm must not be called for a small context')
@@ -271,7 +278,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
             {'role': 'assistant', 'content': _text(8_000) + ' a2'},
             {'role': 'user', 'content': _text(8_000) + ' q3'},
         ]
-        ctx = mock_ctx(conversation=conversation)
+        ctx = mock_ctx(conversation=conversation, settings=SETTINGS)
 
         async def fail_run_llm(ctx, **kwargs):
             self.fail('run_llm must not be called for a refused compaction')
@@ -288,7 +295,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_summary_fails_and_keeps_conversation(self):
         conversation = _big_conversation()
-        ctx = mock_ctx(conversation=conversation)
+        ctx = mock_ctx(conversation=conversation, settings=SETTINGS)
 
         async def fake_run_llm(ctx, **kwargs):
             return ''
@@ -300,7 +307,7 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.conversation, conversation)
 
     async def test_on_start_runs_inline_before_the_summary_call(self):
-        ctx = mock_ctx(conversation=_big_conversation())
+        ctx = mock_ctx(conversation=_big_conversation(), settings=SETTINGS)
         events = []
         seen = {}
 

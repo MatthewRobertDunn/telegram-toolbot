@@ -6,15 +6,15 @@ from dataclasses import dataclass
 from typing import Any
 
 import config
-from agent_inbox import (PARENT_ID, RUN_END_STATES, SubagentInbox,
-                         SubagentMessage)
+from agent_inbox import SubagentInbox, SubagentMessage
 from async_utils import atomic, atomic_call
 from tool_registry import ToolSurface
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import AgentContext
 from conversation import Conversation, ConversationMessage
 from user_settings import UserSettings
-from .draft_streamer import DraftSink, DraftStreamer, NullDraftSink
+from .draft_streamer import DraftSink
 from .consume_stream import ConsumeStreamResult, consume_stream
+from .presenter import NullPresenter, RunPresenter
 from tool_result import ToolCallResult
 from openai import AsyncOpenAI
 
@@ -97,40 +97,25 @@ async def execute_tool_call(ctx: AgentContext, tool_call,
         return f"Tool '{name}' execution error: {e}"
 
 
-def _receipt_summary(message: SubagentMessage) -> str:
-    """Telegram receipt summary for one drained inbox message.
-
-    Parent-originated notes (role-confusion fallback) get a "Parent note"
-    summary. For subagents, interim progress ("running") needs no suffix:
-    the summary alone says the sender is still alive.
-    """
-    if message.id == PARENT_ID:
-        return "Parent note"
-    # Non-parent mail always carries a description: subagent_start
-    # rejects empty ones, so every record-backed message has one.
-    summary = f"Subagent **{message.id}** *{message.description}*"
-    if message.state in RUN_END_STATES:
-        summary += f" — {message.state}"
-    return summary
-
-
 async def _drain_inbox(conversation: Conversation,
                        inbox: SubagentInbox | None,
-                       chat: ChatUpdateContext | None = None,
+                       presenter: RunPresenter | None = None,
                        on_change: Callable[[Conversation], Awaitable[None]]
                        | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
     Called at the top of every agent loop iteration - the only injection
     point, so an injected message can never split an assistant tool_calls
-    message from its tool results. With ``chat`` (the parent loop only) and
-    show_tool_output on, each message is also posted as a collapsible receipt
-    linked to the injected turn.
+    message from its tool results. When a presenter is given, each message
+    is also posted as a collapsible receipt linked to the injected turn.
 
     Ordering invariant: ``on_change`` persists the conversation *before*
     ``acknowledge`` deletes the queue row, so a crash redelivers the message
     rather than losing it; ``contains_inbox_message`` makes that redelivery
     a no-op instead of a duplicate turn. If the hook raises, the row survives.
+    The receipt post and the id attachment run as one cancellation unit, and
+    both run before the persist, so a saved row always carries the ids of the
+    posts it describes.
     """
     if inbox is None:
         return
@@ -144,31 +129,20 @@ async def _drain_inbox(conversation: Conversation,
         if not conversation.contains_inbox_message(queue_id):
             user_message = conversation.add_inbox_message(
                 queue_id, message.format())
-            if chat is not None and chat.settings.show_tool_output:
-                # Post the receipt BEFORE persisting so the Telegram ids are
-                # in the payload we are about to write.
-                summary = _receipt_summary(message)
-                body = message.result or f"({message.state})"
+            if presenter is not None:
+                # Bind both to locals: pyright narrows ``message`` past the
+                # None check, but does not carry that narrowing into a
+                # closure that outlives the next loop iteration.
+                mail = message
+                sink = user_message
                 await atomic_call(
-                    lambda: chat.messaging.send_collapsible(summary, body),
-                    user_message.add_telegram_message_id,
+                    lambda: presenter.inbox_message(mail),
+                    lambda ids: sink.add_telegram_message_id(ids)
+                    if ids else None,
                 )
             if on_change is not None:
                 await on_change(conversation)
         await inbox.acknowledge(message)
-
-
-@atomic
-async def _maybe_post_thinking(conversation: Conversation,
-                               chat: ChatUpdateContext,
-                               reasoning: str | None) -> None:
-    """Post one thinking block as a collapsible and record its Telegram ids
-    in history. Only the ids are kept: the reasoning text itself is
-    display-only and never stored or sent back."""
-    if not reasoning:
-        return
-    message_ids = await chat.messaging.send_collapsible("Thinking", reasoning)
-    conversation.add_thinking(telegram_message_ids=message_ids)
 
 
 @dataclass(frozen=True)
@@ -176,9 +150,9 @@ class RunConfig:
     """Everything one run_llm call can vary.
 
     run_llm's keyword arguments map onto this one-for-one; the phases take
-    the config object instead. ``conversation`` is resolved before
-    construction (the caller's argument, or ctx.conversation), so the
-    phases never see a None.
+    the config object instead. ``conversation`` is always
+    ``ctx.conversation`` - the caller owns which conversation a run sees by
+    building a detached context - so the phases never see a None.
     """
 
     # No default: the resolved history is not optional, and every
@@ -188,53 +162,10 @@ class RunConfig:
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
     on_change: Callable[[Conversation], Awaitable[None]] | None = None
-    stream_drafts: bool = True
-    announce_tools: bool = True
 
     @property
     def offer_tools(self) -> bool:
         return self.tools is not None
-
-
-@dataclass(frozen=True)
-class _Capabilities:
-    """What one run may do to the user-visible chat, computed once.
-
-    Only an interactive (ChatUpdateContext) context can touch the chat;
-    for a subagent's silent context everything here degrades to a no-op:
-
-    streamer - the live draft sink (NullDraftSink when silent or drafts
-        are disabled for this call).
-    announce_chat - where tool-call announcements and inbox receipts go
-        (parent only, and only when announce_tools is on).
-    think_chat - where kept thinking blocks go: parent-main-loop-only,
-        because nested calls with their own history (compaction,
-        impersonation) reuse the interactive ctx but must not spam it,
-        and subagent loops have no chat at all. Respects /thinking_keep.
-    """
-
-    streamer: DraftSink
-    announce_chat: ChatUpdateContext | None
-    think_chat: ChatUpdateContext | None
-
-
-def _capabilities(ctx: AgentContext, cfg: RunConfig) -> _Capabilities:
-    # Only an interactive context can stream drafts or announce tool calls.
-    chat = ctx if isinstance(ctx, ChatUpdateContext) else None
-    streamer: DraftSink = (DraftStreamer(chat)
-                           if chat is not None and cfg.stream_drafts
-                           else NullDraftSink())
-    announce_chat = chat if cfg.announce_tools else None
-    # Thinking is chat-facing only for the main loop: a run on its own
-    # scratch history (compaction's summary conversation, the
-    # impersonation clone) reuses the interactive ctx, and its thinking
-    # must not be posted to the chat or recorded on a history that is
-    # about to be discarded.
-    think_chat = (chat if chat is not None
-                  and cfg.conversation is ctx.conversation
-                  and ctx.settings.thinking_keep else None)
-    return _Capabilities(streamer=streamer, announce_chat=announce_chat,
-                         think_chat=think_chat)
 
 
 def _request_kwargs(cfg: RunConfig, settings: UserSettings) -> dict:
@@ -260,7 +191,7 @@ def _request_kwargs(cfg: RunConfig, settings: UserSettings) -> dict:
 
 async def _one_completion(cfg: RunConfig,
                           settings: UserSettings,
-                          streamer: DraftSink,
+                          presenter: RunPresenter,
                           strip_thinking: bool,
                           budget: float) -> ConsumeStreamResult | None:
     """One completion request under the module retry policy.
@@ -286,11 +217,11 @@ async def _one_completion(cfg: RunConfig,
         # here is a bug (or broken history), not a transient condition.
         create_kwargs = _request_kwargs(cfg, settings)
         try:
-            streamer.new_round()
+            presenter.new_round()
             response: Any = await client.chat.completions.create(
                 **create_kwargs)
             message = await consume_stream(
-                response, streamer, strip_thinking=strip_thinking)
+                response, presenter, strip_thinking=strip_thinking)
             if (not message.content and not message.reasoning_content
                     and (not message.tool_calls or not cfg.offer_tools)):
                 raise RuntimeError('empty response from model')
@@ -316,26 +247,18 @@ async def _one_completion(cfg: RunConfig,
     return None
 
 
-@atomic
-async def _announce_tool_call(assistant_message: ConversationMessage,
-                              chat: ChatUpdateContext, name: str,
-                              args: str) -> None:
-    message_ids = await chat.messaging.send_json(
-        f"Tool call: `{name}`", args)
-    assistant_message.add_telegram_message_id(message_ids)
-
-
 async def _dispatch_tool_calls(ctx: AgentContext,
                                conversation: Conversation,
                                message: ConsumeStreamResult,
                                tool_map: dict,
-                               announce_chat: ChatUpdateContext | None,
+                               presenter: RunPresenter,
                                ) -> None:
     """Record one tool-call turn in history and execute every call.
 
-    Announces each call when announcements are on, executes it, appends
-    its result, and attaches tool-supplied images as a follow-up user
-    message, leaving history ready for the next completion round.
+    Asks the presenter to announce each call (which returns the Telegram ids
+    to link to the assistant message), executes it, appends its result, and
+    attaches tool-supplied images as a follow-up user message, leaving
+    history ready for the next completion round.
     """
     assistant_message = conversation.add_assistant(message.content or '')
     if message.reasoning_content:
@@ -360,9 +283,13 @@ async def _dispatch_tool_calls(ctx: AgentContext,
         name = tc.function.name
         args = tc.function.arguments
         logger.info("tool call: %s(%s)", name, args)
-        if announce_chat is not None and ctx.settings.show_tool_output:
-            await _announce_tool_call(assistant_message, announce_chat,
-                                      name, args)
+        # The announcement and the id attachment run as one cancellation
+        # unit, so a cancelled post still lands on the assistant message.
+        await atomic_call(
+            lambda: presenter.tool_call(name, args),
+            lambda ids: assistant_message.add_telegram_message_id(ids)
+            if ids else None,
+        )
         result = await execute_tool_call(ctx, tc, tool_map)
         if isinstance(result, ToolCallResult):
             logger.info("tool result (%s): image attached", name)
@@ -380,58 +307,55 @@ async def _dispatch_tool_calls(ctx: AgentContext,
 
 async def run_llm(ctx: AgentContext,
                   model: str | None = None,
-                  conversation: Conversation | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
                   on_change: Callable[[Conversation], Awaitable[None]]
                   | None = None,
-                  stream_drafts: bool = True,
-                  announce_tools: bool = True) -> str:
+                  presenter: RunPresenter | None = None) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
-    ``ctx`` may be the interactive parent context or a subagent's silent
-    one; chat interaction (drafts, announcements, receipts) simply does not
-    happen without an interactive context. tools is a ToolSurface (see
-    tool_registry.surface_for); None means no tools. A hallucinated name
-    outside the surface gets 'Unknown tool'. inbox, when given, is drained
-    at the top of every iteration - the only injection point. conversation
-    defaults to ctx.conversation; nested calls construct their own, whose
-    fresh id becomes that request's x-opencode-session.
+    The run acts on ``ctx``: its conversation is ``ctx.conversation`` and its
+    settings drive each request. Each iteration drains the inbox (the only
+    injection point, so an injected message can never split an assistant
+    tool_calls message from its results), asks the model, and either returns
+    the reply or - if the model asked for tools - executes every call and
+    asks again. Presentation goes through ``presenter`` (drafts, tool-call
+    announcements, inbox receipts, kept thinking); durability goes through
+    ``on_change``, which is called after each drained message and each tool
+    round, before the queue row is acknowledged, so a crash redelivers
+    instead of losing mail.
 
-    ``on_change`` is an optional persistence hook called with the
-    conversation whenever it has grown something worth keeping: after each
-    drained inbox message (before that message's queue row is
-    acknowledged, so a failed save redelivers instead of losing mail) and
-    after each tool-call round (so the calls and their results survive a
-    crash before the next completion request).
+    tools is a ToolSurface (see tool_registry.surface_for); None means no
+    tools. A hallucinated name outside the surface gets 'Unknown tool'.
     """
-    conversation = (conversation if conversation is not None
-                    else ctx.conversation)
-    cfg = RunConfig(model=model, conversation=conversation,
-                    tools=tools, inbox=inbox, on_change=on_change,
-                    stream_drafts=stream_drafts,
-                    announce_tools=announce_tools)
+    if presenter is None:
+        presenter = NullPresenter()
+    cfg = RunConfig(model=model, conversation=ctx.conversation,
+                    tools=tools, inbox=inbox, on_change=on_change)
     settings = ctx.settings
     effective_model = cfg.model if cfg.model is not None else settings.model
 
     tool_map = cfg.tools.functions if cfg.tools else {}
-    caps = _capabilities(ctx, cfg)
-    await caps.streamer.start()
+    await presenter.start()
 
     while True:
-        await _drain_inbox(conversation, cfg.inbox, caps.announce_chat,
+        await _drain_inbox(cfg.conversation, cfg.inbox, presenter,
                            cfg.on_change)
         message = await _one_completion(
-            cfg, settings, caps.streamer,
+            cfg, settings, presenter,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
             budget=_retry_budget())
         if message is None:
-            caps.streamer.new_round()
+            presenter.new_round()
             return NO_RESPONSE_MESSAGE
 
-        if caps.think_chat is not None:
-            await _maybe_post_thinking(conversation, caps.think_chat,
-                                       message.reasoning_content)
+        # The presenter decides whether thinking is user-facing (it is for
+        # the main loop, not for compaction's summary or impersonation
+        # clone); only attach a history block when something was actually
+        # posted, so silent runs leave no trailing thinking behind.
+        ids = await presenter.thinking(message.reasoning_content)
+        if ids:
+            cfg.conversation.add_thinking(telegram_message_ids=ids)
         if not message.tool_calls or not cfg.offer_tools:
             if message.tool_calls:
                 logger.warning('model returned tool calls while tools are '
@@ -441,10 +365,10 @@ async def run_llm(ctx: AgentContext,
             if message.reasoning_content:
                 return message.reasoning_content
             return NO_CONTENT_MESSAGE
-        await _dispatch_tool_calls(ctx, conversation, message, tool_map,
-                                   caps.announce_chat)
+        await _dispatch_tool_calls(ctx, cfg.conversation, message, tool_map,
+                                   presenter)
         # Persist the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
         # an assistant tool_calls turn whose results already ran.
         if cfg.on_change is not None:
-            await cfg.on_change(conversation)
+            await cfg.on_change(cfg.conversation)

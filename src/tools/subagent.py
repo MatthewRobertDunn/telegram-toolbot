@@ -37,6 +37,7 @@ from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
                          conversation_epoch, get_main_inbox)
 from chat_update_context import AgentContext, ChatUpdateContext
 from conversation import Conversation
+from handlers.presenter import NullPresenter
 from handlers.run_llm import run_llm
 from persistence import conversation_store
 from tool_registry import BOTH, PARENT, SUBAGENT, agent_tool, surface_for
@@ -263,12 +264,10 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
         result = await run_llm(
             parent.new_subagent_context(conversation),
             model=model,
-            conversation=conversation,
             tools=surface_for(SUBAGENT),
             inbox=inbox,
             on_change=on_change,
-            stream_drafts=False,
-            announce_tools=False,
+            presenter=NullPresenter(),
         )
     except asyncio.CancelledError:
         record.finish(SubagentStatus.IDLE)

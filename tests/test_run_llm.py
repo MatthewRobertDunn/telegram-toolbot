@@ -13,6 +13,8 @@ import config
 from agent_inbox import (RUN_END_STATES, SubagentInbox, SubagentMessage,
                          SubagentStatus, address)
 from handlers import run_llm as run_llm_mod
+from handlers import presenter as presenter_mod
+from handlers.presenter import TelegramPresenter
 from persistence.message_queue import MessageQueue
 from tool_registry import ToolSurface
 from conversation import Conversation
@@ -101,17 +103,20 @@ class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
     async def test_session_id_comes_from_whichever_conversation_is_in_play(
             self):
         # Requests against ctx.conversation all carry its id; a nested
-        # call with its own Conversation (subagent, compaction) must not
-        # share the parent chat's session id. Its message list is used
-        # as given, so in-place appends stay visible to the caller.
+        # call on a detached context (subagent, compaction) must not share
+        # the parent chat's session id. The detached context holds the
+        # conversation it was given, so in-place appends stay visible to
+        # whoever owns that conversation.
         ctx = mock_ctx(settings=SETTINGS, conversation=[])
         captured: dict = {}
 
         async def call(conversation=None) -> str:
+            run_ctx = (ctx if conversation is None
+                       else ctx.detached_context(conversation))
             with unittest.mock.patch.object(
                     run_llm_mod, 'client',
                     _fake_client(captured, [_chunk('reply')])):
-                await run_llm_mod.run_llm(ctx, conversation=conversation)
+                await run_llm_mod.run_llm(run_ctx)
             return captured['extra_headers']['x-opencode-session']
 
         # Two requests against ctx.conversation: the id is stable.
@@ -120,8 +125,8 @@ class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, second)
         self.assertEqual(first, ctx.conversation.id)
 
-        # An explicit conversation supplies a fresh id whose messages are
-        # sent as given, and a different conversation changes the header.
+        # A detached context supplies a fresh id for its own conversation,
+        # and a different conversation changes the header.
         conversation = Conversation([{'role': 'user', 'content': 'parent'}])
         parent = await call(conversation)
         self.assertNotEqual(parent, ctx.conversation.id)
@@ -211,7 +216,8 @@ class TestToolCallAnnouncements(unittest.IsolatedAsyncioTestCase):
                     Messaging, 'send_json', send):
                 await run_llm_mod.run_llm(
                     ctx, tools=ToolSurface(definitions=tool_defs,
-                                           functions={}))
+                                           functions={}),
+                    presenter=TelegramPresenter(ctx))
         assistant = next(m for m in ctx.conversation.messages
                          if m.get('tool_calls'))
         self.assertEqual(assistant['custom'],
@@ -224,27 +230,27 @@ class TestToolCallAnnouncements(unittest.IsolatedAsyncioTestCase):
 
 class TestThinkingMessages(unittest.IsolatedAsyncioTestCase):
     # Kept thinking lands in history as a first-class assistant message
-    # tagged THINKING (never sent to the endpoint), and only for the
-    # conversation the user actually chats in.
-
-    def _thinking_ctx(self):
-        ctx = mock_ctx(settings=THINKING_SETTINGS, conversation=[])
-        posted: list = []
-
-        async def fake_collapsible(title, body):
-            posted.append((title, body))
-            return [77]
-
-        ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
-        return ctx, posted
+    # tagged THINKING (never sent to the endpoint), and only when the
+    # presenter is told to present thinking - the main loop.
 
     async def test_final_thinking_is_a_first_class_message(self):
         from conversation import is_thinking_message
-        ctx, posted = self._thinking_ctx()
+        ctx = mock_ctx(settings=THINKING_SETTINGS, conversation=[])
+        posted: list = []
+
+        async def fake_collapsible(self, title, body):
+            posted.append((title, body))
+            return [77]
+
         with unittest.mock.patch.object(
                 run_llm_mod, 'client',
                 _fake_client({}, [_chunk('final', reasoning='trace')])):
-            result = await run_llm_mod.run_llm(ctx)
+            with unittest.mock.patch.object(
+                    Messaging, 'send_collapsible', fake_collapsible):
+                result = await run_llm_mod.run_llm(
+                    ctx,
+                    presenter=TelegramPresenter(
+                        ctx, thinking=ctx.settings.thinking_keep))
         self.assertEqual(result, 'final')
         self.assertEqual(posted, [('Thinking', 'trace')])
         # run_llm records the thinking; the caller appends the answer.
@@ -255,12 +261,23 @@ class TestThinkingMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(thinking.telegram_message_ids, [77])
 
     async def test_nested_conversation_posts_no_thinking(self):
-        ctx, posted = self._thinking_ctx()
+        ctx = mock_ctx(settings=THINKING_SETTINGS, conversation=[])
+        posted: list = []
+
+        async def fake_collapsible(self, title, body):
+            posted.append((title, body))
+            return [77]
+
         clone = Conversation([{'role': 'user', 'content': 'x'}])
+        run_ctx = ctx.detached_context(clone)
         with unittest.mock.patch.object(
                 run_llm_mod, 'client',
                 _fake_client({}, [_chunk('reply', reasoning='trace')])):
-            result = await run_llm_mod.run_llm(ctx, conversation=clone)
+            with unittest.mock.patch.object(
+                    Messaging, 'send_collapsible', fake_collapsible):
+                result = await run_llm_mod.run_llm(
+                    run_ctx, presenter=TelegramPresenter(run_ctx,
+                                                          thinking=False))
         self.assertEqual(result, 'reply')
         self.assertEqual(posted, [])
         self.assertEqual(len(clone), 1)
@@ -275,7 +292,10 @@ class TestThinkingMessages(unittest.IsolatedAsyncioTestCase):
                     Messaging, 'send_collapsible',
                     unittest.mock.AsyncMock(
                         side_effect=AssertionError('must not post'))) as send:
-                result = await run_llm_mod.run_llm(ctx)
+                result = await run_llm_mod.run_llm(
+                    ctx,
+                    presenter=TelegramPresenter(
+                        ctx, thinking=ctx.settings.thinking_keep))
         self.assertEqual(result, 'final')
         send.assert_not_called()
         self.assertFalse(any(is_thinking_message(m)
@@ -464,7 +484,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
         ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
         await run_llm_mod._drain_inbox(ctx.conversation, inbox,
-                                       chat=ctx, on_change=on_change)
+                                       presenter=TelegramPresenter(ctx),
+                                       on_change=on_change)
         self.assertEqual(saved, [list(ctx.conversation.messages)])
         users = [m for m in ctx.conversation.messages if m['role'] == 'user']
         self.assertEqual(users[0]['custom']['telegram_message_ids'], [77])
@@ -476,8 +497,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
                                description='T', result='done')
         running = SubagentMessage(id='abc', state=SubagentStatus.RUNNING,
                                   description='T', result='working')
-        self.assertIn('idle', run_llm_mod._receipt_summary(idle))
-        self.assertNotIn('running', run_llm_mod._receipt_summary(running))
+        self.assertIn('idle', presenter_mod._receipt_summary(idle))
+        self.assertNotIn('running', presenter_mod._receipt_summary(running))
         # The deprecated TERMINAL_STATES alias is gone; run_llm speaks in
         # RUN_END_STATES.
         import agent_inbox
@@ -582,7 +603,7 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
             result = await run_llm_mod._one_completion(
                 _completion_cfg(),
                 SETTINGS,  # type: ignore[arg-type]
-                streamer=run_llm_mod.NullDraftSink(),
+                presenter=run_llm_mod.NullPresenter(),
                 strip_thinking=False, budget=budget)
         return result, sleeps, clock
 
@@ -613,7 +634,7 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
                 await run_llm_mod._one_completion(
                     _completion_cfg(),
                     SETTINGS,  # type: ignore[arg-type]
-                    streamer=run_llm_mod.NullDraftSink(),
+                    presenter=run_llm_mod.NullPresenter(),
                     strip_thinking=False, budget=1000)
         self.assertEqual(sleeps, [])
         # The client was never reached: construction failed first.
@@ -659,7 +680,7 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
             result = await run_llm_mod._one_completion(
                 _completion_cfg(),
                 SETTINGS,  # type: ignore[arg-type]
-                streamer=run_llm_mod.NullDraftSink(),
+                presenter=run_llm_mod.NullPresenter(),
                 strip_thinking=False, budget=100)
         self.assertIsNone(result)
         # 1.2x growth with a hard per-sleep cap.
@@ -688,7 +709,7 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
                 await run_llm_mod._one_completion(
                     _completion_cfg(),
                     SETTINGS,  # type: ignore[arg-type]
-                    streamer=run_llm_mod.NullDraftSink(),
+                    presenter=run_llm_mod.NullPresenter(),
                     strip_thinking=False, budget=1000)
         # It was mid-retry (at least one sleep) when the stop landed.
         self.assertGreaterEqual(len(sleeps), 1)
@@ -708,9 +729,9 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, run_llm_mod.NO_RESPONSE_MESSAGE)
 
     async def test_silent_sink_absorbs_the_draft_lifecycle(self):
-        # run_llm drives the sink identically whether or not drafts are
-        # possible, so the subagent sink must take every call as a no-op.
-        sink = run_llm_mod.NullDraftSink()
+        # run_llm drives the presenter identically whether or not drafts are
+        # possible, so the subagent presenter must take every call as a no-op.
+        sink = run_llm_mod.NullPresenter()
         await sink.start()
         sink.new_round()
         await sink.update('delta')

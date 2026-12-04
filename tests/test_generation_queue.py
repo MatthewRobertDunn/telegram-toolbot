@@ -70,7 +70,7 @@ class TestSubmitTask(unittest.TestCase):
 
     def test_submit_generation_queues_a_reply_unit(self):
         bot = _Bot()
-        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
+        ctx = mock_ctx(user_id=5, bot=bot, conversation=[], settings=SETTINGS)
         with mock.patch.object(gq, 'run_llm',
                                mock.AsyncMock(return_value='answer')):
             asyncio.run(gq.submit_generation(ctx, 'hello',
@@ -89,7 +89,8 @@ class TestSubmitTask(unittest.TestCase):
         # after it and must survive.
         bot = _Bot()
         ctx = mock_ctx(user_id=5, bot=bot,
-                       conversation=[{'role': 'user', 'content': 'hi'}])
+                       conversation=[{'role': 'user', 'content': 'hi'}],
+                       settings=SETTINGS)
 
         async def thinking_then_reply(*args, **kwargs):
             ctx.conversation.add_thinking(telegram_message_ids=[55])
@@ -113,7 +114,7 @@ class TestGenerateResponse(unittest.TestCase):
 
     def test_no_content_appends_no_user_turn(self):
         bot = _Bot()
-        ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
+        ctx = mock_ctx(user_id=5, bot=bot, conversation=[], settings=SETTINGS)
         with mock.patch.object(gq, 'run_llm',
                                mock.AsyncMock(return_value='only reply')):
             asyncio.run(gq.generate_response(ctx))
@@ -124,7 +125,7 @@ class TestGenerateResponse(unittest.TestCase):
     def test_stopped_generation_records_no_reply(self):
         async def main():
             bot = _Bot()
-            ctx = mock_ctx(user_id=5, bot=bot, conversation=[])
+            ctx = mock_ctx(user_id=5, bot=bot, conversation=[], settings=SETTINGS)
             started = asyncio.Event()
 
             async def hang(*args, **kwargs):
@@ -224,7 +225,8 @@ class TestGenerateResponse(unittest.TestCase):
     def test_stop_deletes_orphan_thinking(self):
         async def main():
             ctx = mock_ctx(user_id=5, bot=_Bot(),
-                           conversation=[{'role': 'user', 'content': 'hi'}])
+                           conversation=[{'role': 'user', 'content': 'hi'}],
+                           settings=SETTINGS)
             deleted: list = []
             ctx.messaging.delete_message = mock.AsyncMock(
                 side_effect=lambda message_id: deleted.append(message_id))
@@ -265,7 +267,7 @@ class TestGenerationPersistence(unittest.TestCase):
 
     def test_run_llm_receives_an_on_change_hook_that_saves_the_main_row(
             self):
-        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[], settings=SETTINGS)
         with mock.patch.object(gq, 'run_llm',
                                mock.AsyncMock(return_value='answer')) as run, \
                 mock.patch(self.SAVE) as save:
@@ -277,7 +279,7 @@ class TestGenerationPersistence(unittest.TestCase):
         save.assert_awaited_with(5, None, ctx.conversation)
 
     def test_worker_persists_the_main_row_via_conversation_store(self):
-        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[])
+        ctx = mock_ctx(user_id=5, bot=_Bot(), conversation=[], settings=SETTINGS)
 
         async def job():
             ctx.conversation.add_user('hello')
