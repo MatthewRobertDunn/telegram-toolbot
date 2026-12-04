@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from agent_inbox import SubagentInbox
 from agent_context import (SubagentContext,
                                  AgentContext,
-                                 ThreadData,
+                                 AgentData,
                                  create_agent_context)
 from conversation import Conversation
 from mock_context import mock_ctx
@@ -30,8 +30,8 @@ SETTINGS = SimpleNamespace(
 def _parent() -> AgentContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
-    ctx.thread_data.main_inbox = SubagentInbox('1.None.0')
-    ctx.thread_data.conversation_epoch = 3
+    ctx.main_inbox = SubagentInbox('1.None.0')
+    ctx.conversation_epoch = 3
     return ctx
 
 
@@ -80,9 +80,6 @@ class TestSubagentContextIsolation(unittest.TestCase):
         own = Conversation()
         child = parent.new_subagent_context(own)
         self.assertIsNot(child.user_data, parent.user_data)
-        self.assertIsNot(child.thread_data, parent.thread_data)
-        child.thread_data.conversation_epoch = 99
-        self.assertNotEqual(99, parent.thread_data.conversation_epoch)
         # The conversation is the subagent's own object: a message added
         # to it does not appear in the parent's history.
         self.assertIs(child.conversation, own)
@@ -109,7 +106,7 @@ class TestSubagentContextIsolation(unittest.TestCase):
         public = {name for name in dir(_child(_parent()))
                   if not name.startswith('_')}
         self.assertEqual(
-            public, {'user_id', 'user_data', 'thread_data',
+            public, {'user_id', 'user_data',
                      'conversation', 'settings'})
 
 
@@ -118,14 +115,15 @@ class TestThreadKeyedStorage(unittest.TestCase):
     def test_restore_and_queue_start_empty(self):
         # Per-thread durable state starts unset: restore is a one-shot
         # on first init, and the queue is created on first use.
-        thread = ThreadData()
+        thread = AgentData()
         self.assertFalse(thread.subagents_restored)
 
     def test_same_thread_returns_shared_state(self):
         store: dict = {}
         first = _ptb_pair(store, None)
         second = _ptb_pair(store, None)
-        self.assertIs(first.thread_data, second.thread_data)
+        first.conversation = Conversation()
+        self.assertIs(first.conversation, second.conversation)
         self.assertIs(first.user_data, second.user_data)
 
     def test_different_threads_are_isolated_but_share_the_user(self):
@@ -134,10 +132,10 @@ class TestThreadKeyedStorage(unittest.TestCase):
         topic = _ptb_pair(store, 2)
         self.assertIsNone(plain.message_thread_id)
         self.assertEqual(topic.message_thread_id, 2)
-        self.assertIsNot(plain.thread_data, topic.thread_data)
+        plain.conversation = Conversation()
+        self.assertTrue(plain.conversation_loaded)
         self.assertIs(plain.user_data, topic.user_data)
-        plain.thread_data.conversation = Conversation()
-        self.assertIsNone(topic.thread_data.conversation)
+        self.assertFalse(topic.conversation_loaded)
 
 
 if __name__ == '__main__':

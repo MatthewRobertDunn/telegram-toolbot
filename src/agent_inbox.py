@@ -1,7 +1,7 @@
-"""Per-thread agent inbox state.
+"""Per-agent-run inbox state.
 
 The main assistant owns one inbox plus the conversation epoch on
-``ctx.thread_data``. Both ``handlers.generation_queue`` (the worker that
+``AgentContext``. Both ``handlers.generation_queue`` (the worker that
 drains the parent loop) and ``tools.subagent`` (background producers)
 share this state, so it lives here instead of in either of them.
 
@@ -177,23 +177,23 @@ def address(user_id: int, thread_id: int | None, subagent_id: str) -> str:
 
 def get_main_inbox(ctx: "AgentContext") -> SubagentInbox:
     """The thread's main-assistant inbox (agent "0"), created on demand."""
-    inbox = ctx.thread_data.main_inbox
+    inbox = ctx.main_inbox
     if inbox is None:
         inbox = SubagentInbox(address(ctx.user_id, ctx.message_thread_id, "0"))
-        ctx.thread_data.main_inbox = inbox
+        ctx.main_inbox = inbox
     return inbox
 
 
 def clear_main_inbox(ctx: "AgentContext") -> None:
     """Drop the main inbox (e.g. on /start: stale reports must not leak
     into the fresh conversation)."""
-    ctx.thread_data.main_inbox = None
+    ctx.main_inbox = None
 
 
 def conversation_epoch(ctx: "AgentContext") -> int:
-    return ctx.thread_data.conversation_epoch
+    return ctx.conversation_epoch
 
 
 def bump_conversation_epoch(ctx: "AgentContext") -> int:
-    ctx.thread_data.conversation_epoch += 1
-    return ctx.thread_data.conversation_epoch
+    ctx.conversation_epoch += 1
+    return ctx.conversation_epoch

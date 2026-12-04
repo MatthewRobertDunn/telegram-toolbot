@@ -42,7 +42,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
             result = await subagent_start(ctx, "Research task", "Do the thing")
 
         self.assertIn("Started subagent", result)
-        subs = ctx.thread_data.subagents
+        subs = ctx.subagents
         self.assertEqual(len(subs), 1)
         record = next(iter(subs.values()))
         self.assertEqual(record.description, "Research task")
@@ -67,7 +67,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                 subagent_mod, '_notify_parent',
                 unittest.mock.AsyncMock()) as notify:
             await subagent_start(ctx, "Label", "Task")
-            record = next(iter(ctx.thread_data.subagents.values()))
+            record = next(iter(ctx.subagents.values()))
             assert record.task is not None
             await record.task
 
@@ -91,7 +91,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                 subagent_mod, '_notify_parent',
                 unittest.mock.AsyncMock()):
             result = await subagent_start(ctx, "Label", "Task")
-            sid = next(iter(ctx.thread_data.subagents))
+            sid = next(iter(ctx.subagents))
             self.assertIn(sid, result)
 
             listed = await subagent_list(ctx)
@@ -99,7 +99,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
 
             sent = await subagent_steer(ctx, sid, "steer left")
             self.assertIn("queued", sent)
-            record = ctx.thread_data.subagents[sid]
+            record = ctx.subagents[sid]
             assert record.inbox is not None
             queued = await record.inbox.dequeue()
             assert queued is not None
@@ -139,7 +139,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                         subagent_mod, '_notify_parent',
                         unittest.mock.AsyncMock()):
                     await subagent_start(ctx, "Label", "Task")
-                    record = next(iter(ctx.thread_data.subagents.values()))
+                    record = next(iter(ctx.subagents.values()))
                     assert record.task is not None
                     await record.task
                 self.assertEqual(captured["model"], expected)
@@ -171,7 +171,7 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                         subagent_mod, '_notify_parent',
                         unittest.mock.AsyncMock()):
                     await subagent_start(ctx, "Label", "Task", **kwargs)
-                    record = next(iter(ctx.thread_data.subagents.values()))
+                    record = next(iter(ctx.subagents.values()))
                     assert record.task is not None
                     await record.task
                 self.assertEqual(captured["model"], expected)

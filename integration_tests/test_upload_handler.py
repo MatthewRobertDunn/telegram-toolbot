@@ -7,7 +7,7 @@ import bootstrap  # noqa: F401 — path setup, env, logging, DB reset
 from bootstrap import next_uid, requires_docker
 from mocks import RecordingBot
 
-from agent_context import AgentContext, ThreadData, UserData
+from agent_context import AgentContext, AgentData, UserData
 from handlers.upload_handler import upload_handler
 from sandbox import manager
 
@@ -31,7 +31,7 @@ def _upload_ctx(user_id: int, media, caption=None) -> AgentContext:
         user=message.from_user,
         message=message,  # type: ignore[arg-type]
         user_data=UserData(),
-        thread_data=ThreadData(),
+        agent_data=AgentData(),
         message_thread_id=None,
         command_text='',
         command_name='')

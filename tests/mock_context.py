@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from agent_context import (AgentContext, ThreadData, UserData)
+from agent_context import (AgentContext, AgentData, UserData)
 from conversation import Conversation
 
 
@@ -40,7 +40,7 @@ def mock_ctx(*, user_id: int = 1, bot=None,
         user=message.from_user,
         message=message,  # type: ignore[arg-type]
         user_data=UserData(),
-        thread_data=ThreadData(),
+        agent_data=AgentData(),
         message_thread_id=message_thread_id,
         command_text='',
         command_name='')

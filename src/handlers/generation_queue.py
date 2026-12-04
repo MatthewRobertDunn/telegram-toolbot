@@ -5,7 +5,7 @@ per-thread queue, where one dedicated worker task drains it. Exactly one
 piece of work runs per chat/thread - a message typed while a reply is
 still being generated queues behind it - and jobs are any callable, so
 compaction and inbox wakeups share the same serialization. Queue state
-lives on the thread's ``ThreadData``, so two threads never share it.
+lives on the thread's ``AgentData``, so two threads never share it.
 
 Every queued job runs under the typing indicator, is tracked in
 ``ctx.generation_task`` so /stop cancels the work rather than the worker
@@ -65,11 +65,7 @@ class WorkItem:
 
 
 def generation_queue(ctx: AgentContext) -> asyncio.Queue:
-    queue = ctx.thread_data.generation_queue
-    if queue is None:
-        queue = asyncio.Queue()
-        ctx.thread_data.generation_queue = queue
-    return queue
+    return ctx.generation_queue
 
 
 async def submit_task(ctx: AgentContext,
@@ -200,8 +196,6 @@ async def _drop_dangling_thinking(ctx: AgentContext) -> None:
     to belong to, so the history entry and its Telegram post go. A finished
     reply has its answer after the thinking, so this is a no-op there.
     """
-    if ctx.thread_data.conversation is None:
-        return
     for thinking in ctx.conversation.pop_trailing_thinking():
         for message_id in thinking.telegram_message_ids:
             try:
@@ -233,14 +227,10 @@ async def _run_item(item: WorkItem) -> None:
         # Single persistence point: every dequeued job is persisted here -
         # replies, /undo, /regenerate, /retry, /impersonate, /compact and
         # parent wakeups alike. A wakeup with an empty inbox still rewrites
-        # the unchanged conversation, which is harmless. Only when the
-        # thread has a conversation: a bare context would trip
-        # ctx.conversation's assert.
-        conversation = item.ctx.thread_data.conversation
-        if conversation is not None:
-            await conversation_store.save_conversation(
-                item.ctx.user_id, item.ctx.message_thread_id,
-                conversation)
+        # the unchanged conversation, which is harmless.
+        await conversation_store.save_conversation(
+            item.ctx.user_id, item.ctx.message_thread_id,
+            item.ctx.conversation)
     finally:
         item.done.set()
 

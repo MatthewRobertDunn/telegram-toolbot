@@ -344,7 +344,7 @@ class StartRestartTest(unittest.IsolatedAsyncioTestCase):
                            side_effect=RuntimeError('kaboom')), \
                 mock.patch.object(command_handlers, 'logger') as log:
             await command_handlers.start_restart_command(ctx)
-        self.assertEqual(ctx.thread_data.conversation_epoch, 1)
+        self.assertEqual(ctx.conversation_epoch, 1)
         log.error.assert_called_once()
         self.assertIn('cancel subagents', log.error.call_args.args[0])
 
@@ -357,7 +357,7 @@ class StartRestartTest(unittest.IsolatedAsyncioTestCase):
             await command_handlers.start_restart_command(ctx)
         log.error.assert_called_once()
         self.assertIn('conversation epoch', log.error.call_args.args[0])
-        self.assertEqual(ctx.thread_data.conversation_epoch, 0)
+        self.assertEqual(ctx.conversation_epoch, 0)
 
 
 class StopQueuedWorkTest(unittest.IsolatedAsyncioTestCase):

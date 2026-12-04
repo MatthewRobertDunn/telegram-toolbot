@@ -119,7 +119,7 @@ def format_duration(seconds: float) -> str:
 
 
 def get_subagents(ctx: AgentContext) -> dict[str, SubagentRecord]:
-    return ctx.thread_data.subagents
+    return ctx.subagents
 
 
 def cancel_all_subagents(
@@ -136,11 +136,11 @@ def cancel_all_subagents(
     itself is async, so it is scheduled and returned (callers ignore the
     return value; tests await it to observe the deletes).
     """
-    for record in list(ctx.thread_data.subagents.values()):
+    for record in list(ctx.subagents.values()):
         record.mark_notified()
         if record.task is not None and not record.task.done():
             record.task.cancel()
-    ctx.thread_data.subagents = {}
+    ctx.subagents = {}
     clear_main_inbox(ctx)
     return _schedule_thread_purge(ctx)
 
@@ -551,9 +551,9 @@ async def restore_subagents(ctx: AgentContext) -> None:
     needs no load step: the inbox reads sqlite directly, so whatever was
     still queued is available to the next drain.
     """
-    if ctx.thread_data.subagents_restored:
+    if ctx.subagents_restored:
         return
-    ctx.thread_data.subagents_restored = True
+    ctx.subagents_restored = True
     try:
         rows = await conversation_store.load_subagent_rows(
             ctx.user_id, ctx.message_thread_id, MAX_RECORDS)
@@ -583,7 +583,7 @@ async def restore_subagents(ctx: AgentContext) -> None:
                 inbox=SubagentInbox(
                     address(ctx.user_id, ctx.message_thread_id, sid)),
             )
-        ctx.thread_data.subagents = subs
+        ctx.subagents = subs
         for record in subs.values():
             if record.status is not SubagentStatus.RUNNING:
                 continue
@@ -593,5 +593,5 @@ async def restore_subagents(ctx: AgentContext) -> None:
     except Exception:
         # Let the next init retry instead of leaving the thread half
         # restored for the rest of the process's life.
-        ctx.thread_data.subagents_restored = False
+        ctx.subagents_restored = False
         raise
