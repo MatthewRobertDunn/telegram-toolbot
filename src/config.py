@@ -89,8 +89,12 @@ CLOUDFLARE_IMAGE_MODEL = os.environ.get(
     "CLOUDFLARE_IMAGE_MODEL", "@cf/leonardo/phoenix-1.0")
 # OpenRouter image generation backend (provider "openrouter").
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+# OpenRouter discontinued its free image models: every ``:free`` slug now
+# 404s with "No endpoint found" (verified against the images/models API,
+# which returns no ``:free`` entries at all). The default is the paid
+# recraft slug, which routes. Set OPENROUTER_IMAGE_MODEL to override.
 OPENROUTER_IMAGE_MODEL = os.environ.get(
-    "OPENROUTER_IMAGE_MODEL", "recraft/recraft-v4.1-flash-v2:free")
+    "OPENROUTER_IMAGE_MODEL", "recraft/recraft-v4.1-flash-v2")
 LLM_MODEL = os.environ.get("LLM_MODEL", "auto:smart")
 # Optional operator override for the model used by the `subagent` tool.
 # Unset means use the user's current model (their /model setting).
