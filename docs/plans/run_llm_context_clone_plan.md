@@ -1,7 +1,7 @@
 # Plan: Detach `run_llm` from its caller's conversation and presentation
 
-> Status: **implemented on branch `refactor/run-llm-detach`** — see the
-> branch for the actual diff. This record is the design that was carried out.
+> Status: **implemented on branch `refactor/run-llm-detach`** — both parts
+> below are built. This record is the design that was carried out.
 
 ## Goal
 

@@ -314,25 +314,19 @@ async def run_llm(ctx: AgentContext,
                   presenter: RunPresenter | None = None) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
-    ``ctx`` is the context this run acts in: its conversation is
-    ``ctx.conversation`` (nested calls that must not touch the caller's
-    history build a detached context - see
-    ``ChatUpdateContext.detached_context`` - whose fresh id becomes this
-    request's x-opencode-session), and its settings drive the request.
-    ``presenter`` is how the run reaches the user; ``NullPresenter`` is
-    silent, so a subagent's context needs no special casing.
+    The run acts on ``ctx``: its conversation is ``ctx.conversation`` and its
+    settings drive each request. Each iteration drains the inbox (the only
+    injection point, so an injected message can never split an assistant
+    tool_calls message from its results), asks the model, and either returns
+    the reply or - if the model asked for tools - executes every call and
+    asks again. Presentation goes through ``presenter`` (drafts, tool-call
+    announcements, inbox receipts, kept thinking); durability goes through
+    ``on_change``, which is called after each drained message and each tool
+    round, before the queue row is acknowledged, so a crash redelivers
+    instead of losing mail.
 
     tools is a ToolSurface (see tool_registry.surface_for); None means no
     tools. A hallucinated name outside the surface gets 'Unknown tool'.
-    inbox, when given, is drained at the top of every iteration - the only
-    injection point.
-
-    ``on_change`` is an optional persistence hook called with the
-    conversation whenever it has grown something worth keeping: after each
-    drained inbox message (before that message's queue row is
-    acknowledged, so a failed save redelivers instead of losing mail) and
-    after each tool-call round (so the calls and their results survive a
-    crash before the next completion request).
     """
     if presenter is None:
         presenter = NullPresenter()
