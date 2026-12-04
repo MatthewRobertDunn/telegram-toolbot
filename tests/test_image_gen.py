@@ -421,9 +421,12 @@ class TestOpenRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data, self.IMAGE)
         self.assertEqual(post.call_args.args[0], self.URL)
         payload = post.call_args.kwargs['json_body']
+        # The model slug is the configured default, not a literal: OpenRouter
+        # retired its free image models, so the default tracks config rather
+        # than a hardcoded ``:free`` slug that would silently 404.
         self.assertEqual(
             payload,
-            {'model': 'recraft/recraft-v4.1-flash-v2:free',
+            {'model': image_gen.config.OPENROUTER_IMAGE_MODEL,
              'prompt': 'a cat', 'response_format': 'b64_json',
              'aspect_ratio': 'auto', 'n': 6})
 

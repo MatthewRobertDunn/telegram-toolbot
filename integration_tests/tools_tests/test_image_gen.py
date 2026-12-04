@@ -23,8 +23,12 @@ class TestImageGenTool(unittest.IsolatedAsyncioTestCase):
 
     async def test_generates_and_sends_photo(self):
         ctx = create_mock_context()
+        # nvidia-flux3 renders PNG, which sendPhoto accepts; the default
+        # recraft provider renders WEBP, which the tool deliberately sends
+        # as a document instead (see test_webp_sent_as_document_not_photo).
         result = await generate_and_send_image(
-            ctx, "a single red circle on a white background")
+            ctx, "a single red circle on a white background",
+            provider="nvidia-flux3")
         assert isinstance(result, str)
         self.assertIn("Image sent to chat", result)
         photos = [m for m in ctx.bot.sent if m["kind"] == "photo"]
@@ -34,7 +38,7 @@ class TestImageGenTool(unittest.IsolatedAsyncioTestCase):
         ctx = create_mock_context()
         result = await generate_and_send_image(
             ctx, "a single green square on a white background",
-            add_to_context=True)
+            add_to_context=True, provider="nvidia-flux3")
         assert isinstance(result, ToolCallResult)
         assert result.image is not None
         self.assertIn(result.image.mime, ("image/png", "image/jpeg"))

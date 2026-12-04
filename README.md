@@ -133,7 +133,7 @@ If you don't need the sandbox, you can disable its tools by removing the `tools.
 | `IMAGE_GEN_URL` | `https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein` | Endpoint for the default `nvidia-flux3` image provider |
 | `NVIDIA_FLUX2_GEN_URL` | `https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b` | NVIDIA FLUX.2-Klein endpoint (`provider: "nvidia-flux2"`) |
 | `OPENROUTER_API_KEY` | *(none — `recraft` provider disabled)* | Key for OpenRouter image generation (`provider: "recraft"`) |
-| `OPENROUTER_IMAGE_MODEL` | `recraft/recraft-v4.1-flash-v2:free` | Image model for the `recraft` provider |
+| `OPENROUTER_IMAGE_MODEL` | `recraft/recraft-v4.1-flash-v2` | Image model for the `recraft` provider (OpenRouter retired its free models) |
 | `CLOUDFLARE_ACCOUNT_ID` | *(none — `phoenix` provider disabled)* | Cloudflare account ID for Workers AI image generation (`provider: "phoenix"`) |
 | `CLOUDFLARE_API_TOKEN` | *(none — `phoenix` provider disabled)* | Cloudflare API token for Workers AI image generation |
 | `CLOUDFLARE_IMAGE_MODEL` | `@cf/leonardo/phoenix-1.0` | Workers AI image model for the `phoenix` provider |
