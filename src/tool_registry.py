@@ -16,8 +16,8 @@ in step and no per-module ``register()`` to remember to call.
 Two facts are also inferred rather than declared:
 
 ``needs_ctx``
-    True when the first parameter is annotated ``AgentContext`` (or a
-    subclass). A tool that takes a ``ChatUpdateContext`` therefore cannot be
+    True when the first parameter is annotated ``SubagentContext`` (or a
+    subclass). A tool that takes an ``AgentContext`` therefore cannot be
     offered to a subagent, which is rejected when the tool is declared.
 
 ``scope``
@@ -38,7 +38,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Callable, TypeVar
 
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import SubagentContext, AgentContext
 
 PARENT = 'parent'
 BOTH = 'both'
@@ -303,22 +303,22 @@ def _check(tool: Tool, args: list[inspect.Parameter], needs_ctx: bool) -> None:
             tool.func):
         raise ValueError(
             f"tool {tool.name!r} is offered to subagents but takes a "
-            f"ChatUpdateContext; subagents only get an AgentContext")
+            f"AgentContext; subagents only get a SubagentContext")
 
 
 def _is_agent_context(annotation: object) -> bool:
     if isinstance(annotation, str):
-        return annotation in ('AgentContext', 'ChatUpdateContext')
+        return annotation in ('SubagentContext', 'AgentContext')
     return (isinstance(annotation, type)
-            and issubclass(annotation, AgentContext))
+            and issubclass(annotation, SubagentContext))
 
 
 def _takes_interactive_context(func: Callable) -> bool:
     annotation = list(inspect.signature(func).parameters.values())[0].annotation
     if isinstance(annotation, str):
-        return annotation == 'ChatUpdateContext'
+        return annotation == 'AgentContext'
     return isinstance(annotation, type) and issubclass(annotation,
-                                                       ChatUpdateContext)
+                                                       AgentContext)
 
 
 def tools_for(role: str) -> list[Tool]:

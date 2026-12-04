@@ -21,7 +21,7 @@ split_for_compaction for the size checks).
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from conversation import Conversation
 from handlers.presenter import TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
@@ -220,7 +220,7 @@ def _split(conversation: Conversation | list,
 
 
 async def compact_context(
-        ctx: ChatUpdateContext,
+        ctx: AgentContext,
         keep_tokens: int = DEFAULT_KEEP_TOKENS,
         on_start: Callable[[], Awaitable[None]] | None = None
 ) -> CompactionResult:
@@ -248,7 +248,7 @@ async def compact_context(
 
 
 async def _run_compaction(
-        ctx: ChatUpdateContext,
+        ctx: AgentContext,
         split: CompactionSplit,
         on_start: Callable[[], Awaitable[None]] | None) -> CompactionResult:
     """The summarizing call and the checkpoint rebuild."""

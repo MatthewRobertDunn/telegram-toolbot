@@ -1,4 +1,4 @@
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from command_registry import command
 from command_spec import usage_line
 from persistence.memory_store import create_memory_store
@@ -10,7 +10,7 @@ MEMORY_DELETE_USAGE = '<key>'
 
 
 @command('memory_list', 'List everything I remember')
-async def memory_list_command(ctx: ChatUpdateContext):
+async def memory_list_command(ctx: AgentContext):
     async with create_memory_store() as memory:
         keys = await memory.get_all_keys(ctx.user_id)
     if keys:
@@ -21,7 +21,7 @@ async def memory_list_command(ctx: ChatUpdateContext):
 
 
 @command('memory', 'Get or remember a memory', usage=MEMORY_USAGE)
-async def memory_command(ctx: ChatUpdateContext):
+async def memory_command(ctx: AgentContext):
     parts = ctx.command_text.split(maxsplit=1)
     if not parts:
         await ctx.messaging.send_message(
@@ -45,7 +45,7 @@ async def memory_command(ctx: ChatUpdateContext):
 
 @command('memory_delete', 'Forget a remembered key',
          usage=MEMORY_DELETE_USAGE)
-async def memory_delete_command(ctx: ChatUpdateContext):
+async def memory_delete_command(ctx: AgentContext):
     key = ctx.command_text
     if not key:
         await ctx.messaging.send_message(
@@ -57,7 +57,7 @@ async def memory_delete_command(ctx: ChatUpdateContext):
 
 
 @command('memory_delete_all', 'Forget everything I remember')
-async def memory_delete_all_command(ctx: ChatUpdateContext):
+async def memory_delete_all_command(ctx: AgentContext):
     async with create_memory_store() as memory:
         await memory.delete_all(ctx.user_id)
     await ctx.messaging.send_message("I've forgotten everything.")

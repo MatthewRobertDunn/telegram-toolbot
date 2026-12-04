@@ -1,6 +1,6 @@
 import json
 
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from persistence.memory_store import create_memory_store
 from tool_registry import BOTH, agent_tool
 
@@ -10,7 +10,7 @@ from tool_registry import BOTH, agent_tool
     scope=BOTH,
     description=("List all memory keys. Memory is per-user, persistent; use "
                  "for facts, preferences, user details."))
-async def memory_get_keys(ctx: AgentContext) -> str:
+async def memory_get_keys(ctx: SubagentContext) -> str:
     async with create_memory_store() as memory:
         keys = await memory.get_all_keys(ctx.user_id)
     return json.dumps(keys) if keys else "I don't remember anything yet."
@@ -28,7 +28,7 @@ async def memory_get_keys(ctx: AgentContext) -> str:
             "description": "Keys to recall.",
         },
     })
-async def memory_get_values(ctx: AgentContext, keys: list[str]) -> str:
+async def memory_get_values(ctx: SubagentContext, keys: list[str]) -> str:
     async with create_memory_store() as memory:
         result = await memory.get_values(ctx.user_id, keys)
     return json.dumps(result)
@@ -49,7 +49,7 @@ async def memory_get_values(ctx: AgentContext, keys: list[str]) -> str:
             "description": "Value to remember.",
         },
     })
-async def memory_set_value(ctx: AgentContext, key: str, value: str) -> str:
+async def memory_set_value(ctx: SubagentContext, key: str, value: str) -> str:
     async with create_memory_store() as memory:
         await memory.set(ctx.user_id, key, value)
     return f"Remembered '{key}'."
@@ -66,7 +66,7 @@ async def memory_set_value(ctx: AgentContext, key: str, value: str) -> str:
             "description": "Keys to forget.",
         },
     })
-async def memory_delete_values(ctx: AgentContext, keys: list[str]) -> str:
+async def memory_delete_values(ctx: SubagentContext, keys: list[str]) -> str:
     async with create_memory_store() as memory:
         await memory.delete_values(ctx.user_id, keys)
     return f"Forgot memories: {json.dumps(keys)}"

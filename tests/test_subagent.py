@@ -17,8 +17,8 @@ from handlers.presenter import NullPresenter, TelegramPresenter
 from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
                           address, bump_conversation_epoch, clear_main_inbox,
                           get_main_inbox)
-from chat_update_context import (AgentContext,
-                                 ChatUpdateContext)
+from chat_update_context import (SubagentContext,
+                                 AgentContext)
 from conversation import Conversation, ConversationMessageType
 from messaging import Messaging
 from mock_context import mock_ctx
@@ -216,8 +216,8 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
             await subagent_mod._run_subagent(parent, record, model='sub-m')
 
         sub_ctx = captured['ctx']
-        self.assertIsInstance(sub_ctx, AgentContext)
-        self.assertNotIsInstance(sub_ctx, ChatUpdateContext)
+        self.assertIsInstance(sub_ctx, SubagentContext)
+        self.assertNotIsInstance(sub_ctx, AgentContext)
         self.assertFalse(hasattr(sub_ctx, 'messaging'))
         self.assertIs(sub_ctx.conversation, conversation)
         self.assertIsNot(sub_ctx.user_data, parent.user_data)

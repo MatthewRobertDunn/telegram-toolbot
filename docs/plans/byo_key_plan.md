@@ -232,7 +232,7 @@ Details that matter:
 
 Subagents and compaction need no changes: they call `run_llm` with a
 context whose `settings` is a deep copy of the parent's
-(`ChatUpdateContext.new_subagent_context`), so the overrides flow through
+(`AgentContext.new_subagent_context`), so the overrides flow through
 automatically.
 
 ### 3. `src/handlers/command_handlers.py`
@@ -267,7 +267,7 @@ after the handler returns):
 ```python
 @handler
 @settings
-async def openai_uri_command(ctx: ChatUpdateContext):
+async def openai_uri_command(ctx: AgentContext):
     url = ctx.command_text
     if not url:
         source = ("your override" if ctx.settings.has_openai_base_url_override
@@ -291,7 +291,7 @@ async def openai_uri_command(ctx: ChatUpdateContext):
 
 @handler
 @settings
-async def openai_uri_reset_command(ctx: ChatUpdateContext):
+async def openai_uri_reset_command(ctx: AgentContext):
     ctx.settings.openai_base_url = None
     await ctx.messaging.send_message(
         f"Base URL reset to the default `{ctx.settings.openai_base_url}`.")
@@ -299,7 +299,7 @@ async def openai_uri_reset_command(ctx: ChatUpdateContext):
 
 @handler
 @settings
-async def openai_key_command(ctx: ChatUpdateContext):
+async def openai_key_command(ctx: AgentContext):
     key = ctx.command_text
     if not key:
         source = ("your override" if ctx.settings.has_openai_api_key_override
@@ -320,7 +320,7 @@ async def openai_key_command(ctx: ChatUpdateContext):
 
 @handler
 @settings
-async def openai_key_reset_command(ctx: ChatUpdateContext):
+async def openai_key_reset_command(ctx: AgentContext):
     ctx.settings.openai_api_key = None
     await ctx.messaging.send_message(
         f"API key reset to the default "
@@ -343,7 +343,7 @@ Change `/model_list` to use the per-user client and the async API:
 
 ```python
 @handler
-async def model_list_command(ctx: ChatUpdateContext):
+async def model_list_command(ctx: AgentContext):
     try:
         llm = client_for(ctx.settings)
         try:

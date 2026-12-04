@@ -1,6 +1,6 @@
 """Finding files and content in the sandbox."""
 
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from tool_registry import BOTH, agent_tool
 
 from .common import _resolve_path, _run_helper
@@ -32,7 +32,7 @@ from .common import _resolve_path, _run_helper
                             "\"*.js\", \"*.{ts,tsx}\")"),
         },
     })
-async def grep(ctx: AgentContext, pattern: str,
+async def grep(ctx: SubagentContext, pattern: str,
                path: str | None = None, include: str | None = None) -> str:
     if not pattern:
         return "Error: pattern is required"
@@ -83,7 +83,7 @@ async def grep(ctx: AgentContext, pattern: str,
             "description": ("Directory to search (default workspace root)."),
         },
     })
-async def glob(ctx: AgentContext, pattern: str,
+async def glob(ctx: SubagentContext, pattern: str,
                path: str | None = None) -> str:
     args = ["--pattern", pattern]
     if path:

@@ -7,12 +7,12 @@ import bootstrap  # noqa: F401 — path setup, env, logging, DB reset
 from bootstrap import next_uid, requires_docker
 from mocks import RecordingBot
 
-from chat_update_context import ChatUpdateContext, ThreadData, UserData
+from chat_update_context import AgentContext, ThreadData, UserData
 from handlers.upload_handler import upload_handler
 from sandbox import manager
 
 
-def _upload_ctx(user_id: int, media, caption=None) -> ChatUpdateContext:
+def _upload_ctx(user_id: int, media, caption=None) -> AgentContext:
     bot = RecordingBot()
     context = SimpleNamespace(
         bot=bot, bot_data={"allowed_ids": []}, user_data={})
@@ -23,7 +23,7 @@ def _upload_ctx(user_id: int, media, caption=None) -> ChatUpdateContext:
         document=media,
         photo=None, audio=None, video=None, voice=None,
         video_note=None, animation=None, sticker=None)
-    return ChatUpdateContext(
+    return AgentContext(
         update=None,  # type: ignore[arg-type]
         context=context,  # type: ignore[arg-type]
         bot=bot,  # type: ignore[arg-type]

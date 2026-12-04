@@ -12,7 +12,7 @@ import posixpath
 import shlex
 from dataclasses import dataclass
 
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import SubagentContext, AgentContext
 from sandbox import manager
 from tool_registry import SUBAGENT, agent_tool
 from tool_result import ImageAttachment, ToolCallResult
@@ -53,7 +53,7 @@ class LoadedImage:
     path: str
 
 
-async def _load_image(ctx: AgentContext,
+async def _load_image(ctx: SubagentContext,
                       filePath: str) -> LoadedImage | str:
     """Read an image out of the sandbox, or return an error string fit
     for the model; showing it to the user is the caller's job.
@@ -103,7 +103,7 @@ def _image_result(text: str, image: LoadedImage) -> ToolCallResult:
         "filePath": _FILE_PATH_PARAM,
         "send_to_chat": _SEND_TO_CHAT_PARAM,
     })
-async def read_image(ctx: ChatUpdateContext, filePath: str,
+async def read_image(ctx: AgentContext, filePath: str,
                      send_to_chat: bool = True) -> str | ToolCallResult:
     loaded = await _load_image(ctx, filePath)
     if isinstance(loaded, str):
@@ -136,7 +136,7 @@ async def read_image(ctx: ChatUpdateContext, filePath: str,
         "path to parent to share. Use instead of read for images; read "
         "rejects binaries. Max 5 MB."),
     parameters={"filePath": _FILE_PATH_PARAM})
-async def read_image_subagent(ctx: AgentContext,
+async def read_image_subagent(ctx: SubagentContext,
                               filePath: str) -> str | ToolCallResult:
     loaded = await _load_image(ctx, filePath)
     if isinstance(loaded, str):
@@ -157,7 +157,7 @@ async def read_image_subagent(ctx: AgentContext,
             "description": "Path of file to send.",
         },
     })
-async def send_file(ctx: ChatUpdateContext, filePath: str) -> str:
+async def send_file(ctx: AgentContext, filePath: str) -> str:
     path = _resolve_path(filePath)
     stat = await manager.exec(
         ctx.user_id, f"stat -c %s {shlex.quote(path)}")

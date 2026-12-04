@@ -32,7 +32,7 @@ from typing import Any
 
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from conversation import Conversation
 from persistence import conversation_store
 from tool_registry import PARENT, surface_for
@@ -53,7 +53,7 @@ class WorkItem:
     exception to the submitter.
     """
 
-    ctx: ChatUpdateContext
+    ctx: AgentContext
     job: Callable[[], Awaitable[Any]]
     stopped_message: str | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
@@ -64,7 +64,7 @@ class WorkItem:
         self.done.set()
 
 
-def generation_queue(ctx: ChatUpdateContext) -> asyncio.Queue:
+def generation_queue(ctx: AgentContext) -> asyncio.Queue:
     queue = ctx.thread_data.generation_queue
     if queue is None:
         queue = asyncio.Queue()
@@ -72,7 +72,7 @@ def generation_queue(ctx: ChatUpdateContext) -> asyncio.Queue:
     return queue
 
 
-async def submit_task(ctx: ChatUpdateContext,
+async def submit_task(ctx: AgentContext,
                       job: Callable[[], Awaitable[Any]],
                       *,
                       stopped_message: str | None = None,
@@ -118,7 +118,7 @@ def submit_generation(ctx, content: str | None = None,
             telegram_message_id=telegram_message_id))
 
 
-async def generate_response(ctx: ChatUpdateContext, content: str | None = None,
+async def generate_response(ctx: AgentContext, content: str | None = None,
                             telegram_message_id: int | None = None) -> None:
     """One unit of work: append the user turn (if given) and carry a full
     generation+reply cycle. The supervision around it belongs to the queue
@@ -193,7 +193,7 @@ async def _supervise(item: WorkItem) -> None:
         ctx.generation_task = None
 
 
-async def _drop_dangling_thinking(ctx: ChatUpdateContext) -> None:
+async def _drop_dangling_thinking(ctx: AgentContext) -> None:
     """Delete thinking left behind by an aborted reply.
 
     Thinking already appended for a reply that never arrived has no answer
@@ -245,7 +245,7 @@ async def _run_item(item: WorkItem) -> None:
         item.done.set()
 
 
-async def _generation_worker(submitter: ChatUpdateContext) -> None:
+async def _generation_worker(submitter: AgentContext) -> None:
     """Drain queued units of work, one at a time.
 
     Transient: exits as soon as the queue runs dry, so an idle thread

@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from typing import Any
-from chat_update_context import ChatUpdateContext, ThreadData, UserData
+from chat_update_context import AgentContext, ThreadData, UserData
 
 
 async def download_as_bytearray(*args, **kwargs):
@@ -67,7 +67,7 @@ class RecordingBot:
         )
 
 
-class MockContext(ChatUpdateContext):
+class MockContext(AgentContext):
     bot: RecordingBot  # type: ignore[reportIncompatibleVariableOverride]
 
     @property

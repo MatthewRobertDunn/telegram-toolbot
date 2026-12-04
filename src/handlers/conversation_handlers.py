@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from async_utils import atomic_call
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from command_registry import command
 from command_spec import usage_line
 from compaction import DEFAULT_KEEP_TOKENS, CompactionError, compact_context
@@ -40,7 +40,7 @@ COMPACT_USAGE = "[tokens of recent history to keep]"
 _PENDING_CLEAR_TASKS: set[asyncio.Task] = set()
 
 
-async def _schedule_command_clear(ctx: ChatUpdateContext,
+async def _schedule_command_clear(ctx: AgentContext,
                                   message_ids: list) -> None:
     """Delete the command message and the status replies after
     COMMAND_CLEAR_DELAY seconds."""
@@ -48,7 +48,7 @@ async def _schedule_command_clear(ctx: ChatUpdateContext,
     await delete_from_telegram(ctx, message_ids)
 
 
-def _clear_command_later(ctx: ChatUpdateContext, message_ids) -> None:
+def _clear_command_later(ctx: AgentContext, message_ids) -> None:
     """Delete the command message plus ``message_ids`` a short while later.
 
     Fire-and-forget: the handler returns at once and this task cleans up
@@ -60,11 +60,11 @@ def _clear_command_later(ctx: ChatUpdateContext, message_ids) -> None:
     task.add_done_callback(_PENDING_CLEAR_TASKS.discard)
 
 
-def _command_message_id(ctx: ChatUpdateContext) -> int | None:
+def _command_message_id(ctx: AgentContext) -> int | None:
     return getattr(ctx.message, 'message_id', None)
 
 
-async def delete_from_telegram(ctx: ChatUpdateContext, message_ids) -> None:
+async def delete_from_telegram(ctx: AgentContext, message_ids) -> None:
     for message_id in message_ids or []:
         try:
             await ctx.messaging.delete_message(message_id)
@@ -132,7 +132,7 @@ def _has_content(messages: list) -> bool:
 
 
 @command('undo', 'Undo the last message')
-async def undo_command(ctx: ChatUpdateContext):
+async def undo_command(ctx: AgentContext):
     """Remove the tail back to and including the last user prompt, deleting
     the removed messages from Telegram where their ids are known. Tool-call
     ids are followed too: a call left without its results (or vice versa)
@@ -145,7 +145,7 @@ async def undo_command(ctx: ChatUpdateContext):
                       stopped_message='Undo stopped.')
 
 
-async def undo_turn(ctx: ChatUpdateContext) -> None:
+async def undo_turn(ctx: AgentContext) -> None:
     """The undo itself, inside the queued unit of work.
 
     Only the Telegram deletes and the report: the trim lives in
@@ -180,7 +180,7 @@ async def undo_turn(ctx: ChatUpdateContext) -> None:
 
 
 @command('regenerate', 'Regenerate the last response')
-async def regenerate_command(ctx: ChatUpdateContext):
+async def regenerate_command(ctx: AgentContext):
     """Drop the last assistant turn (conversation and Telegram) and answer
     again; when history ends on the user's turn, answer it without
     re-adding it. An impersonated last user turn is removed and the
@@ -193,7 +193,7 @@ async def regenerate_command(ctx: ChatUpdateContext):
                       stopped_message='Regeneration stopped.')
 
 
-async def regeneration_turn(ctx: ChatUpdateContext) -> None:
+async def regeneration_turn(ctx: AgentContext) -> None:
     """The regeneration itself, inside the queued unit of work.
 
     Only deletes the Telegram posts and runs the next flow: the trim lives
@@ -225,7 +225,7 @@ async def regeneration_turn(ctx: ChatUpdateContext) -> None:
 
 
 @command('retry', 'Retry the conversation', aliases=('continue',))
-async def retry_command(ctx: ChatUpdateContext):
+async def retry_command(ctx: AgentContext):
     """Answer the conversation again exactly as it stands: nothing is popped
     or deleted, a fresh reply is appended.
 
@@ -243,7 +243,7 @@ async def retry_command(ctx: ChatUpdateContext):
 
 
 @command('impersonate', 'Impersonate your next message')
-async def impersonate_command(ctx: ChatUpdateContext):
+async def impersonate_command(ctx: AgentContext):
     """Fake a user turn: the model sees a clone of the whole conversation
     (system head with the user profile, full history) and writes the user's
     next message, which is added to the real conversation and posted as a
@@ -257,7 +257,7 @@ async def impersonate_command(ctx: ChatUpdateContext):
                       stopped_message='Impersonation stopped.')
 
 
-async def run_impersonation(ctx: ChatUpdateContext) -> None:
+async def run_impersonation(ctx: AgentContext) -> None:
     """The queued unit of work behind /impersonate, reused by /regenerate."""
     # Check here, not in the command handler: earlier queued work may
     # empty the history after the command arrives but before it runs.
@@ -269,7 +269,7 @@ async def run_impersonation(ctx: ChatUpdateContext) -> None:
     await impersonate_turn(ctx)
 
 
-async def impersonate_turn(ctx: ChatUpdateContext) -> None:
+async def impersonate_turn(ctx: AgentContext) -> None:
     """The impersonation itself, inside the queued unit of work.
 
     Only runs the model and records the fake turn: the clone lives in
@@ -301,7 +301,7 @@ async def impersonate_turn(ctx: ChatUpdateContext) -> None:
 
 
 @command('compact', 'Compact the conversation context', usage=COMPACT_USAGE)
-async def compact_command(ctx: ChatUpdateContext):
+async def compact_command(ctx: AgentContext):
     keep_tokens = DEFAULT_KEEP_TOKENS
     if ctx.command_text:
         try:
@@ -317,7 +317,7 @@ async def compact_command(ctx: ChatUpdateContext):
                       stopped_message='Compaction stopped.')
 
 
-async def run_compaction(ctx: ChatUpdateContext, keep_tokens: int) -> None:
+async def run_compaction(ctx: AgentContext, keep_tokens: int) -> None:
     """One unit of work: compact the conversation, reporting progress and
     the token savings."""
     async def on_start() -> None:

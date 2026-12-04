@@ -2,15 +2,15 @@
 
 Two levels of access live here:
 
-``AgentContext``
-    The agent's own view of a chat: who it acts for, its conversation and
+``SubagentContext``
+    The subagent's own view of a chat: who it acts for, its conversation and
     its settings. Deliberately small - it holds no bot, no chat object and
     no ``messaging`` handle, so nothing reached through it can write to
     the user-visible chat.
 
-``ChatUpdateContext``
+``AgentContext``
     The interactive context built for each Telegram update. It is an
-    ``AgentContext`` plus the Telegram objects, the ``messaging`` handle
+    ``SubagentContext`` plus the Telegram objects, the ``messaging`` handle
     that can actually post, and the parent's generation bookkeeping.
 
  ``UserData``
@@ -29,8 +29,8 @@ Two levels of access live here:
     ``ThreadData.settings_is_template``), so a change made without a
     thread also updates the template every new thread clones.
 
-Subagents are given an ``AgentContext`` built by
-``ChatUpdateContext.new_subagent_context``; see that method for the state
+Subagents are given a ``SubagentContext`` built by
+``AgentContext.new_subagent_context``; see that method for the state
 isolation rules.
 """
 
@@ -70,7 +70,7 @@ class ThreadData:
     # thread's own object but the user's template shared in place - the
     # unthreaded/'all' category, where a write through the thread must
     # also be a write to the template (``middleware.init_conversation``
-    # sets it; the AgentContext.settings setter keeps it true after a
+    # sets it; the SubagentContext.settings setter keeps it true after a
     # command replaces the object). Threaded chats own a deep copy instead
     # and always run with False, so their changes stay local.
     settings_is_template: bool = False
@@ -107,8 +107,8 @@ _USER_DATA_KEY = '__user_data__'
 _THREADS_KEY = '__threads__'
 
 
-class AgentContext:
-    """The agent's own view of a chat, with no way to write to it.
+class SubagentContext:
+    """The subagent's own view of a chat, with no way to write to it.
 
     Deliberately minimal: who the agent acts for plus the state of its own
     work (its conversation and settings). Everything geared towards
@@ -159,7 +159,7 @@ class AgentContext:
             value is not None and value is self.user_data.settings)
 
 
-class ChatUpdateContext(AgentContext):
+class AgentContext(SubagentContext):
     """The interactive per-update context: the chat plus a Messaging handle.
 
     Built for each Telegram update (see ``create_chat_update_context``).
@@ -254,7 +254,7 @@ class ChatUpdateContext(AgentContext):
         return "\n\n".join(parts)
 
     def new_subagent_context(self,
-                             conversation: Conversation) -> AgentContext:
+                             conversation: Conversation) -> SubagentContext:
         """Build the isolated context a subagent runs against.
 
         The clone deliberately shares no mutable state with the parent:
@@ -270,7 +270,7 @@ class ChatUpdateContext(AgentContext):
         effective = self.thread_data.settings
         if effective is None:
             effective = self.user_data.settings
-        return AgentContext(
+        return SubagentContext(
             user_id=self.user_id,
             user_data=UserData(),
             thread_data=ThreadData(
@@ -281,7 +281,7 @@ class ChatUpdateContext(AgentContext):
         )
 
     def detached_context(self,
-                         conversation: "Conversation") -> "ChatUpdateContext":
+                         conversation: "Conversation") -> "AgentContext":
         """A clone for a nested run that must not touch this thread's state.
 
         Unlike ``new_subagent_context`` (which isolates a subagent from its
@@ -294,7 +294,7 @@ class ChatUpdateContext(AgentContext):
 
         The clone's own conversation is the one it was given (a fresh session
         id becomes this run's ``x-opencode-session``), and its settings are a
-        copy of this thread's effective settings: ``AgentContext.settings``
+        copy of this thread's effective settings: ``SubagentContext.settings``
         resolves ``thread_data.settings`` first, so leaving it ``None`` would
         silently fall back to the user template instead of the threaded
         chat's own settings.
@@ -304,7 +304,7 @@ class ChatUpdateContext(AgentContext):
             settings=(copy.deepcopy(self.thread_data.settings)
                       if self.thread_data.settings is not None else None),
         )
-        return ChatUpdateContext(
+        return AgentContext(
             update=self.update,
             context=self.context,
             bot=self.bot,
@@ -372,7 +372,7 @@ def _parse_command_name(text: str) -> str:
 def create_chat_update_context(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
-) -> ChatUpdateContext:
+) -> AgentContext:
     chat = update.effective_chat
     assert chat is not None
     user = update.effective_user
@@ -386,7 +386,7 @@ def create_chat_update_context(
     thread_id = getattr(effective, 'message_thread_id', None)
     thread_data = _thread_data_for(threads, thread_id)
     text = message.text or message.caption or ''
-    return ChatUpdateContext(
+    return AgentContext(
         update=update,
         context=context,
         bot=context.bot,

@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from chat_update_context import ChatUpdateContext
+    from chat_update_context import AgentContext
 
 #: Sender id used for parent-originated inbox mail (steers into a
 #: subagent's inbox, parent notes back into its own).
@@ -175,7 +175,7 @@ def address(user_id: int, thread_id: int | None, subagent_id: str) -> str:
     return f"{user_id}.{thread_id}.{subagent_id}"
 
 
-def get_main_inbox(ctx: "ChatUpdateContext") -> SubagentInbox:
+def get_main_inbox(ctx: "AgentContext") -> SubagentInbox:
     """The thread's main-assistant inbox (agent "0"), created on demand."""
     inbox = ctx.thread_data.main_inbox
     if inbox is None:
@@ -184,16 +184,16 @@ def get_main_inbox(ctx: "ChatUpdateContext") -> SubagentInbox:
     return inbox
 
 
-def clear_main_inbox(ctx: "ChatUpdateContext") -> None:
+def clear_main_inbox(ctx: "AgentContext") -> None:
     """Drop the main inbox (e.g. on /start: stale reports must not leak
     into the fresh conversation)."""
     ctx.thread_data.main_inbox = None
 
 
-def conversation_epoch(ctx: "ChatUpdateContext") -> int:
+def conversation_epoch(ctx: "AgentContext") -> int:
     return ctx.thread_data.conversation_epoch
 
 
-def bump_conversation_epoch(ctx: "ChatUpdateContext") -> int:
+def bump_conversation_epoch(ctx: "AgentContext") -> int:
     ctx.thread_data.conversation_epoch += 1
     return ctx.thread_data.conversation_epoch

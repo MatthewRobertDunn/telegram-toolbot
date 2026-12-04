@@ -4,7 +4,7 @@ import random
 from typing import Protocol
 
 import config
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from telegram.constants import ChatType
 from telegram.error import RetryAfter, TelegramError
 
@@ -57,7 +57,7 @@ class DraftStreamer:
     never need to check `enabled` themselves.
     """
 
-    def __init__(self, ctx: ChatUpdateContext, enabled: bool = True):
+    def __init__(self, ctx: AgentContext, enabled: bool = True):
         self._ctx = ctx
         self._chat_id = ctx.chat_id
         self._thread_id = ctx.message_thread_id

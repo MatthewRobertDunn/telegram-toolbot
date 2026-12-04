@@ -1,6 +1,6 @@
 """Isolation guarantees of the two context levels.
 
-A subagent runs against ``AgentContext``: no bot, no chat, no
+A subagent runs against ``SubagentContext``: no bot, no chat, no
 ``messaging`` handle, and its own copy of the mutable state. These tests
 pin that down, since a regression here means a subagent can reach the
 user's chat or the parent's coordination state.
@@ -15,8 +15,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from agent_inbox import SubagentInbox
-from chat_update_context import (AgentContext,
-                                 ChatUpdateContext,
+from chat_update_context import (SubagentContext,
+                                 AgentContext,
                                  ThreadData,
                                  create_chat_update_context)
 from conversation import Conversation
@@ -27,7 +27,7 @@ SETTINGS = SimpleNamespace(
     subagent_model='sub-m')
 
 
-def _parent() -> ChatUpdateContext:
+def _parent() -> AgentContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
     ctx.thread_data.main_inbox = SubagentInbox('1.None.0')
@@ -35,11 +35,11 @@ def _parent() -> ChatUpdateContext:
     return ctx
 
 
-def _child(ctx: ChatUpdateContext) -> AgentContext:
+def _child(ctx: AgentContext) -> SubagentContext:
     return ctx.new_subagent_context(Conversation())
 
 
-def _ptb_pair(store: dict, thread_id) -> ChatUpdateContext:
+def _ptb_pair(store: dict, thread_id) -> AgentContext:
     """Build a context through the real factory, as PTB would per update."""
     message = SimpleNamespace(text='hi', caption=None,
                               message_thread_id=thread_id)
@@ -56,7 +56,7 @@ class TestContextHierarchy(unittest.TestCase):
     def test_interactive_context_is_a_chat_context(self):
         # Tools annotate the base type, so the parent's context has to be
         # accepted by anything a subagent can use.
-        self.assertTrue(issubclass(ChatUpdateContext, AgentContext))
+        self.assertTrue(issubclass(AgentContext, SubagentContext))
 
     def test_parent_has_messaging_and_child_does_not(self):
         parent = _parent()

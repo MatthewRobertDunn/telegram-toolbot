@@ -8,7 +8,7 @@ To enable: add 'tools.status_tool' to TOOL_MODULES and call
 status_tool.declare() from load_tools().
 """
 
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 
 _DESCRIPTION = ("Show a progress message during long tool runs (web search, "
                 "python, etc.). Not for normal messages.")
@@ -20,7 +20,7 @@ _PARAMETERS = {
 }
 
 
-async def display_status(ctx: ChatUpdateContext, message: str) -> str:
+async def display_status(ctx: AgentContext, message: str) -> str:
     await ctx.messaging.send_message(message, parse_mode="LLM")
     return "Status displayed."
 
