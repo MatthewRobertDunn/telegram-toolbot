@@ -30,8 +30,8 @@ SETTINGS = SimpleNamespace(
 def _parent() -> AgentContext:
     ctx = mock_ctx(settings=SETTINGS,
                    conversation=[{'role': 'system', 'content': 'sys'}])
-    ctx.agent_data.main_inbox = SubagentInbox('1.None.0')
-    ctx.agent_data.conversation_epoch = 3
+    ctx.main_inbox = SubagentInbox('1.None.0')
+    ctx.conversation_epoch = 3
     return ctx
 
 
@@ -122,7 +122,8 @@ class TestThreadKeyedStorage(unittest.TestCase):
         store: dict = {}
         first = _ptb_pair(store, None)
         second = _ptb_pair(store, None)
-        self.assertIs(first.agent_data, second.agent_data)
+        first.conversation = Conversation()
+        self.assertIs(first.conversation, second.conversation)
         self.assertIs(first.user_data, second.user_data)
 
     def test_different_threads_are_isolated_but_share_the_user(self):
@@ -131,10 +132,10 @@ class TestThreadKeyedStorage(unittest.TestCase):
         topic = _ptb_pair(store, 2)
         self.assertIsNone(plain.message_thread_id)
         self.assertEqual(topic.message_thread_id, 2)
-        self.assertIsNot(plain.agent_data, topic.agent_data)
+        plain.conversation = Conversation()
+        self.assertTrue(plain.conversation_loaded)
         self.assertIs(plain.user_data, topic.user_data)
-        plain.agent_data.conversation = Conversation()
-        self.assertIsNone(topic.agent_data.conversation)
+        self.assertFalse(topic.conversation_loaded)
 
 
 if __name__ == '__main__':

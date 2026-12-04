@@ -142,9 +142,9 @@ class InitConversationThreadTest(_TempDbTest):
             description='Old job', model='m1')
         ctx = _ptb_pair({}, 2)
         await middleware.init_conversation(ctx)
-        self.assertTrue(ctx.agent_data.subagents_restored)
-        self.assertEqual(set(ctx.agent_data.subagents), {'abc'})
-        record = ctx.agent_data.subagents['abc']
+        self.assertTrue(ctx.subagents_restored)
+        self.assertEqual(set(ctx.subagents), {'abc'})
+        record = ctx.subagents['abc']
         self.assertEqual(record.description, 'Old job')
         self.assertEqual(record.model, 'm1')
         self.assertIsNone(record.conversation)
@@ -218,10 +218,10 @@ class SettingsAliasingFlagTest(_TempDbTest):
                 ctx = _ptb_pair({}, thread_id)
                 await middleware.init_conversation(ctx)
                 if is_template:
-                    self.assertIs(ctx.agent_data.settings,
+                    self.assertIs(ctx.settings,
                                   ctx.user_data.settings)
                 else:
-                    self.assertIsNot(ctx.agent_data.settings,
+                    self.assertIsNot(ctx.settings,
                                      ctx.user_data.settings)
 
     async def test_swap_preserves_the_aliasing_flag(self):
@@ -241,10 +241,10 @@ class SettingsAliasingFlagTest(_TempDbTest):
                                        mock.AsyncMock()):
                     await _swap(ctx)
                 if is_template:
-                    self.assertIs(ctx.agent_data.settings,
+                    self.assertIs(ctx.settings,
                                   ctx.user_data.settings)
                 else:
-                    self.assertIsNot(ctx.agent_data.settings,
+                    self.assertIsNot(ctx.settings,
                                      ctx.user_data.settings)
 
 
@@ -253,7 +253,8 @@ class SubagentSnapshotTest(unittest.TestCase):
     def test_subagent_gets_thread_settings_snapshot(self):
         from conversation import Conversation
         parent = mock_ctx(settings=UserSettings.default())
-        parent.agent_data.settings = copy.deepcopy(
+        assert parent.user_data.settings is not None
+        parent.settings = copy.deepcopy(
             parent.user_data.settings)
         parent.settings.model = 'thread-model'
         sub = parent.new_subagent_context(Conversation())

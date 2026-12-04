@@ -170,7 +170,7 @@ class AgentContext(SubagentContext):
             conversation=agent_data.conversation,
             settings=agent_data.settings,
         )
-        self.agent_data = agent_data
+        self._agent_data = agent_data
         self.update = update
         self.context = context
         self.bot = bot
@@ -184,23 +184,23 @@ class AgentContext(SubagentContext):
 
     @property
     def conversation(self) -> "Conversation":
-        assert self.agent_data.conversation is not None
-        return self.agent_data.conversation
+        assert self._agent_data.conversation is not None
+        return self._agent_data.conversation
 
     @conversation.setter
     def conversation(self, value: "Conversation") -> None:
-        self.agent_data.conversation = value
+        self._agent_data.conversation = value
 
     @property
     def settings(self) -> "UserSettings":
-        if self.agent_data.settings is not None:
-            return self.agent_data.settings
+        if self._agent_data.settings is not None:
+            return self._agent_data.settings
         assert self.user_data.settings is not None
         return self.user_data.settings
 
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
-        self.agent_data.settings = value
+        self._agent_data.settings = value
 
     @property
     def message_text(self) -> str:
@@ -215,19 +215,69 @@ class AgentContext(SubagentContext):
 
     @property
     def generation_task(self) -> asyncio.Task | None:
-        return self.agent_data.generation_task
+        return self._agent_data.generation_task
 
     @generation_task.setter
     def generation_task(self, value: asyncio.Task | None) -> None:
-        self.agent_data.generation_task = value
+        self._agent_data.generation_task = value
 
     @property
     def generation_worker(self) -> "asyncio.Task | None":
-        return self.agent_data.generation_worker
+        return self._agent_data.generation_worker
 
     @generation_worker.setter
     def generation_worker(self, value: "asyncio.Task | None") -> None:
-        self.agent_data.generation_worker = value
+        self._agent_data.generation_worker = value
+
+    @property
+    def generation_queue(self) -> asyncio.Queue:
+        if self._agent_data.generation_queue is None:
+            self._agent_data.generation_queue = asyncio.Queue()
+        return self._agent_data.generation_queue
+
+    @generation_queue.setter
+    def generation_queue(self, value: asyncio.Queue | None) -> None:
+        self._agent_data.generation_queue = value
+
+    @property
+    def main_inbox(self) -> "SubagentInbox | None":
+        return self._agent_data.main_inbox
+
+    @main_inbox.setter
+    def main_inbox(self, value: "SubagentInbox | None") -> None:
+        self._agent_data.main_inbox = value
+
+    @property
+    def conversation_epoch(self) -> int:
+        return self._agent_data.conversation_epoch
+
+    @conversation_epoch.setter
+    def conversation_epoch(self, value: int) -> None:
+        self._agent_data.conversation_epoch = value
+
+    @property
+    def subagents(self) -> dict[str, "SubagentRecord"]:
+        return self._agent_data.subagents
+
+    @subagents.setter
+    def subagents(self, value: dict[str, "SubagentRecord"]) -> None:
+        self._agent_data.subagents = value
+
+    @property
+    def subagents_restored(self) -> bool:
+        return self._agent_data.subagents_restored
+
+    @subagents_restored.setter
+    def subagents_restored(self, value: bool) -> None:
+        self._agent_data.subagents_restored = value
+
+    @property
+    def conversation_loaded(self) -> bool:
+        return self._agent_data.conversation is not None
+
+    @property
+    def settings_agent_loaded(self) -> bool:
+        return self._agent_data.settings is not None
 
     @property
     def settings_loaded(self) -> bool:
@@ -275,7 +325,7 @@ class AgentContext(SubagentContext):
         read marks are not reachable from here, which is what makes an
         accidental mutation impossible rather than merely discouraged.
         """
-        effective = self.agent_data.settings
+        effective = self._agent_data.settings
         if effective is None:
             effective = self.user_data.settings
         return SubagentContext(
@@ -304,8 +354,8 @@ class AgentContext(SubagentContext):
         """
         agent_data = AgentData(
             conversation=conversation,
-            settings=(copy.deepcopy(self.agent_data.settings)
-                      if self.agent_data.settings is not None else None),
+            settings=(copy.deepcopy(self._agent_data.settings)
+                      if self._agent_data.settings is not None else None),
         )
         return AgentContext(
             update=self.update,
