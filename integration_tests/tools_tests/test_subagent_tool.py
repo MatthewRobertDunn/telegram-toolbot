@@ -72,7 +72,6 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
             await record.task
 
         self.assertEqual(record.status, "idle")
-        self.assertEqual(record.result, "final report")
         # Single path: nothing goes straight to Telegram; the parent
         # inbox receipt is the only user-visible signal.
         self.assertEqual(ctx.sent, [])

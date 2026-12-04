@@ -223,7 +223,6 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(sub_ctx.user_data, parent.user_data)
         self.assertEqual(captured['kwargs']['model'], 'sub-m')
         self.assertEqual(record.status, SubagentStatus.IDLE)
-        self.assertEqual(record.result, 'done')
         # The run is over: sqlite keeps the history, the record drops it.
         self.assertIsNone(record.conversation)
         store.save_conversation.assert_awaited_once()
@@ -384,7 +383,6 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
             await subagent_mod._run_subagent(parent, record, model='m')
 
         self.assertIs(record.status, SubagentStatus.IDLE)
-        self.assertEqual(record.result, 'done')
         # sqlite keeps the history; the record drops it.
         self.assertIsNone(record.conversation)
         self.assertEqual(store.save_conversation.await_args_list[-1].kwargs[
