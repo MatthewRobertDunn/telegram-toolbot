@@ -17,10 +17,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from agent_inbox import SubagentInbox
 from agent_context import (SubagentContext,
                                  AgentContext,
-                                 AgentData,
-                                 create_agent_context)
+                                 AgentData)
+from context_factory import create_agent_context
 from conversation import Conversation
 from mock_context import mock_ctx
+from user_settings import UserSettings
 
 SETTINGS = SimpleNamespace(
     show_tool_output=True, model='m', temperature=1.0, top_p=0.95,
@@ -39,7 +40,7 @@ def _child(ctx: AgentContext) -> SubagentContext:
     return ctx.new_subagent_context(Conversation())
 
 
-def _ptb_pair(store: dict, thread_id) -> AgentContext:
+async def _ptb_pair(store: dict, thread_id) -> AgentContext:
     """Build a context through the real factory, as PTB would per update."""
     message = SimpleNamespace(text='hi', caption=None,
                               message_thread_id=thread_id)
@@ -48,7 +49,7 @@ def _ptb_pair(store: dict, thread_id) -> AgentContext:
     update = SimpleNamespace(effective_chat=chat, effective_user=user,
                              message=message, effective_message=message)
     context = SimpleNamespace(user_data=store, bot=None, bot_data={})
-    return create_agent_context(update, context)  # type: ignore[arg-type]
+    return await create_agent_context(update, context)  # type: ignore[arg-type]
 
 
 class TestContextHierarchy(unittest.TestCase):
@@ -110,32 +111,31 @@ class TestSubagentContextIsolation(unittest.TestCase):
                      'conversation', 'settings'})
 
 
-class TestThreadKeyedStorage(unittest.TestCase):
+class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):
 
-    def test_restore_and_queue_start_empty(self):
+    async def test_restore_and_queue_start_empty(self):
         # Per-thread durable state starts unset: restore is a one-shot
         # on first init, and the queue is created on first use.
-        thread = AgentData()
+        thread = AgentData(conversation=Conversation(),
+                              settings=UserSettings.default())
         self.assertFalse(thread.subagents_restored)
 
-    def test_same_thread_returns_shared_state(self):
+    async def test_same_thread_returns_shared_state(self):
         store: dict = {}
-        first = _ptb_pair(store, None)
-        second = _ptb_pair(store, None)
+        first = await _ptb_pair(store, None)
+        second = await _ptb_pair(store, None)
         first.conversation = Conversation()
         self.assertIs(first.conversation, second.conversation)
         self.assertIs(first.user_data, second.user_data)
 
-    def test_different_threads_are_isolated_but_share_the_user(self):
+    async def test_different_threads_are_isolated_but_share_the_user(self):
         store: dict = {}
-        plain = _ptb_pair(store, None)
-        topic = _ptb_pair(store, 2)
+        plain = await _ptb_pair(store, None)
+        topic = await _ptb_pair(store, 2)
         self.assertIsNone(plain.message_thread_id)
         self.assertEqual(topic.message_thread_id, 2)
-        plain.conversation = Conversation()
-        self.assertTrue(plain.conversation_loaded)
+        self.assertIsNot(plain.conversation, topic.conversation)
         self.assertIs(plain.user_data, topic.user_data)
-        self.assertFalse(topic.conversation_loaded)
 
 
 if __name__ == '__main__':

@@ -8,8 +8,10 @@ from bootstrap import next_uid, requires_docker
 from mocks import RecordingBot
 
 from agent_context import AgentContext, AgentData, UserData
+from conversation import Conversation
 from handlers.upload_handler import upload_handler
 from sandbox import manager
+from user_settings import UserSettings
 
 
 def _upload_ctx(user_id: int, media, caption=None) -> AgentContext:
@@ -31,7 +33,7 @@ def _upload_ctx(user_id: int, media, caption=None) -> AgentContext:
         user=message.from_user,
         message=message,  # type: ignore[arg-type]
         user_data=UserData(),
-        agent_data=AgentData(),
+        agent_data=AgentData(conversation=Conversation(), settings=UserSettings.default()),
         message_thread_id=None,
         command_text='',
         command_name='')

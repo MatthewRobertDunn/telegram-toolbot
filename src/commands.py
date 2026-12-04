@@ -28,7 +28,7 @@ import importlib
 from telegram import BotCommand
 from telegram.ext import Application, CommandHandler
 
-from agent_context import callback_adapter
+from context_factory import callback_adapter
 from command_registry import registry
 from command_spec import Command
 

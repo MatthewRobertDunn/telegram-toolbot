@@ -202,7 +202,7 @@ class TestImpersonate(unittest.TestCase):
             self.assertEqual(_roles(ctx.conversation),
                              ['user', 'assistant', 'assistant']
                              if keep_thinking else ['user', 'assistant'])
-            self.assertEqual(ctx.conversation.messages[1:], previous)
+            self.assertEqual(ctx.conversation.messages, previous)
             self.assertEqual(bot.deleted, [(5, 555)])
 
         for keep_thinking in (False, True):
@@ -251,7 +251,7 @@ class TestImpersonate(unittest.TestCase):
             self.assertEqual(bot.sent, ['Impersonation stopped.'])
 
             await undo_command(ctx)
-            self.assertEqual(ctx.conversation.messages[1:], previous)
+            self.assertEqual(ctx.conversation.messages, previous)
             self.assertEqual(bot.deleted, [(5, 555)])
 
         asyncio.run(scenario())

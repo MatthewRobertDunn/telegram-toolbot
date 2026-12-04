@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import persistence.settings_store as settings_store
 from persistence.settings_store import load_settings, save_settings
 from persistence.settings_store import SettingsStore
-from agent_context import create_agent_context
+from context_factory import create_agent_context
 from handlers import middleware
 from mock_context import mock_ctx
 from user_settings import UserSettings
@@ -42,7 +42,7 @@ async def _settings_rows(path, user_id):
         conn.close()
 
 
-def _ptb_pair(store: dict, thread_id):
+async def _ptb_pair(store: dict, thread_id):
     """Build a context through the real factory, as PTB would per update."""
     message = SimpleNamespace(text='hi', caption=None,
                               message_thread_id=thread_id)
@@ -51,7 +51,7 @@ def _ptb_pair(store: dict, thread_id):
     update = SimpleNamespace(effective_chat=chat, effective_user=user,
                              message=message, effective_message=message)
     context = SimpleNamespace(user_data=store, bot=None, bot_data={})
-    return create_agent_context(update, context)  # type: ignore[arg-type]
+    return await create_agent_context(update, context)  # type: ignore[arg-type]
 
 
 class _TempDbTest(unittest.IsolatedAsyncioTestCase):
@@ -110,8 +110,8 @@ class InitConversationThreadTest(_TempDbTest):
         template = UserSettings.default()
         template.model = 'template-model'
         await save_settings(1, None, template)
-        ctx = _ptb_pair({}, 2)
-        await middleware.init_conversation(ctx)
+        ctx = await _ptb_pair({}, 2)
+        
         self.assertEqual(ctx.settings.model, 'template-model')
         # The clone was persisted for the thread; mutating the thread
         # copy must not touch the template row.
@@ -127,8 +127,8 @@ class InitConversationThreadTest(_TempDbTest):
         thread.model = 'thread-model'
         await save_settings(1, None, template)
         await save_settings(1, 2, thread)
-        ctx = _ptb_pair({}, 2)
-        await middleware.init_conversation(ctx)
+        ctx = await _ptb_pair({}, 2)
+        
         self.assertEqual(ctx.settings.model, 'thread-model')
 
     async def test_init_restores_subagent_records_once(self):
@@ -140,8 +140,8 @@ class InitConversationThreadTest(_TempDbTest):
         await conversation_store.save_conversation(
             1, 2, Conversation(), 'abc', status='idle',
             description='Old job', model='m1')
-        ctx = _ptb_pair({}, 2)
-        await middleware.init_conversation(ctx)
+        ctx = await _ptb_pair({}, 2)
+        
         self.assertTrue(ctx.subagents_restored)
         self.assertEqual(set(ctx.subagents), {'abc'})
         record = ctx.subagents['abc']
@@ -166,8 +166,8 @@ class SettingsDecoratorTest(_TempDbTest):
         for thread_id in (2, None):
             with self.subTest(thread_id=thread_id):
                 ptb_store: dict = {}
-                ctx = _ptb_pair(ptb_store, thread_id)
-                await middleware.init_conversation(ctx)
+                ctx = await _ptb_pair(ptb_store, thread_id)
+                
 
                 @middleware.settings
                 async def _change(inner_ctx):
@@ -196,8 +196,8 @@ class SettingsDecoratorTest(_TempDbTest):
                 # A per-category thread id: the threaded pass above already
                 # cloned the template into thread 9's own row.
                 late_id = 10 if thread_id is None else 9
-                late = _ptb_pair(ptb_store, late_id)
-                await middleware.init_conversation(late)
+                late = await _ptb_pair(ptb_store, late_id)
+                
                 self.assertEqual(late.settings.model,
                                  'new' if thread_id is None else 'base')
 
@@ -215,8 +215,8 @@ class SettingsAliasingFlagTest(_TempDbTest):
         await save_settings(1, None, template)
         for thread_id, is_template in ((None, True), (2, False)):
             with self.subTest(thread_id=thread_id):
-                ctx = _ptb_pair({}, thread_id)
-                await middleware.init_conversation(ctx)
+                ctx = await _ptb_pair({}, thread_id)
+                
                 if is_template:
                     self.assertIs(ctx.settings,
                                   ctx.user_data.settings)
@@ -230,8 +230,8 @@ class SettingsAliasingFlagTest(_TempDbTest):
         category's aliasing decision."""
         for thread_id, is_template in ((None, True), (2, False)):
             with self.subTest(thread_id=thread_id):
-                ctx = _ptb_pair({}, thread_id)
-                await middleware.init_conversation(ctx)
+                ctx = await _ptb_pair({}, thread_id)
+                
 
                 @middleware.settings
                 async def _swap(inner_ctx):
@@ -253,9 +253,7 @@ class SubagentSnapshotTest(unittest.TestCase):
     def test_subagent_gets_thread_settings_snapshot(self):
         from conversation import Conversation
         parent = mock_ctx(settings=UserSettings.default())
-        assert parent.user_data.settings is not None
-        parent.settings = copy.deepcopy(
-            parent.user_data.settings)
+        parent.settings = copy.deepcopy(parent.settings)
         parent.settings.model = 'thread-model'
         sub = parent.new_subagent_context(Conversation())
         self.assertEqual(sub.settings.model, 'thread-model')

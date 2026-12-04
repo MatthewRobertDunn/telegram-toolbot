@@ -20,12 +20,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import handlers.command_handlers as command_handlers
 import handlers.conversation_handlers as conversation_handlers
 import handlers.memory_handlers as memory_handlers
-from agent_context import create_agent_context
+from agent_context import (AgentContext, AgentData, UserData)
+from context_factory import _parse_command_text, _parse_command_name
 from command_registry import CommandRegistry
 from command_spec import usage_line
 from commands import COMMANDS, bot_commands, lookup_command, register_commands
+from conversation import Conversation
 from handlers.middleware import handler
 from mock_context import mock_ctx
+from user_settings import UserSettings
 
 
 class _Bot:
@@ -41,19 +44,19 @@ class _Bot:
 
 
 def _isolated_stores():
-    """Stub the persistence layer so @handler's init_conversation and the
-    handlers' saves never touch the real database."""
+    """Stub the persistence layer so context creation and the handlers'
+    saves never touch the real database."""
     stack = ExitStack()
     stack.enter_context(mock.patch.object(
         command_handlers, 'save_conversation', mock.AsyncMock()))
     stack.enter_context(mock.patch(
-        'handlers.middleware.load_settings',
+        'context_factory.load_settings',
         mock.AsyncMock(return_value=None)))
     stack.enter_context(mock.patch(
-        'handlers.middleware.load_conversation',
+        'context_factory.load_conversation',
         mock.AsyncMock(return_value=None)))
     stack.enter_context(mock.patch(
-        'handlers.middleware.save_settings', mock.AsyncMock()))
+        'context_factory.save_settings', mock.AsyncMock()))
     return stack
 
 
@@ -217,6 +220,7 @@ class CommandParsingTest(unittest.TestCase):
 
     @staticmethod
     def _ctx(text: str, bot=None):
+        from agent_context import AgentContext, AgentData, UserData
         message = SimpleNamespace(text=text, caption=None,
                                   message_thread_id=None)
         chat = SimpleNamespace(id=7, type='private')
@@ -224,7 +228,19 @@ class CommandParsingTest(unittest.TestCase):
         update = SimpleNamespace(effective_chat=chat, effective_user=user,
                                  message=message, effective_message=message)
         context = SimpleNamespace(user_data={}, bot=bot, bot_data={})
-        return create_agent_context(update, context)  # type: ignore[arg-type]
+        return AgentContext(
+            update=update,  # type: ignore[arg-type]
+            context=context,  # type: ignore[arg-type]
+            bot=bot,  # type: ignore[arg-type]
+            chat=chat,  # type: ignore[arg-type]
+            user=user,  # type: ignore[arg-type]
+            message=message,  # type: ignore[arg-type]
+            user_data=UserData(),
+            agent_data=AgentData(conversation=Conversation(), settings=UserSettings.default()),
+            message_thread_id=None,
+            command_text=_parse_command_text(text),
+            command_name=_parse_command_name(text),
+        )
 
     def test_mixed_case_invocations_parse_to_their_rows(self):
         # PTB matches command tokens lowercased, so these all dispatch:

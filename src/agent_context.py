@@ -15,8 +15,8 @@ Two levels of access live here:
 
  ``UserData``
     Per-user state: settings and sandbox read marks. A single instance
-    lives in PTB's ``context.user_data`` dict
-    (see ``create_agent_context``).
+    lives in PTB's ``context.user_data`` dict (see
+    :mod:`context_factory`).
 
  ``AgentData``
     Per-agent-run state: the conversation plus all generation and
@@ -44,11 +44,11 @@ from telegram.ext import ContextTypes
 from conversation import Conversation
 from messaging import Messaging
 from skills_store import get_active_skills
+from user_settings import UserSettings
 
 if TYPE_CHECKING:
     from agent_inbox import SubagentInbox
     from tools.subagent import SubagentRecord
-    from user_settings import UserSettings
 
 
 @dataclass
@@ -63,8 +63,8 @@ class AgentData:
     (restored from sqlite on first init).
     """
 
-    conversation: Conversation | None = None
-    settings: "UserSettings | None" = None
+    conversation: Conversation
+    settings: "UserSettings"
     generation_task: asyncio.Task | None = None
     generation_worker: asyncio.Task | None = None
     generation_queue: asyncio.Queue | None = None
@@ -72,7 +72,7 @@ class AgentData:
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
     # One-shot guard: the agent run's subagent records are restored from
-    # sqlite once, on the first init_conversation.
+    # sqlite once, on the first context load.
     subagents_restored: bool = False
 
 
@@ -88,14 +88,6 @@ class UserData:
 
     settings: "UserSettings | None" = None
     sandbox_read_files: set[str] = field(default_factory=set)
-
-
-# The single key holding the UserData instance inside PTB's per-user dict.
-_USER_DATA_KEY = '__user_data__'
-
-# The key holding the per-thread state map inside PTB's per-user dict:
-# thread id (message_thread_id, None when unthreaded) -> AgentData.
-_AGENT_DATA_KEY = '__threads__'
 
 
 class SubagentContext:
@@ -145,10 +137,33 @@ class SubagentContext:
         self._settings = value
 
 
+def _system_prompt_for(settings: "UserSettings") -> str:
+        base = settings.system_prompt
+        parts = [base]
+        profile = settings.user_profile
+        if profile:
+            parts.append(
+                "The following is user-provided background information. Use it only when relevant.\n"
+                "<user_profile>\n"
+                f"{profile.strip()}\n"
+                "</user_profile>"
+            )
+        skills = get_active_skills()
+        if skills:
+            blocks = [
+                f"## {skill.name}\n"
+                f"- Path: {skill.sandbox_path}\n"
+                f"{skill.description}".rstrip()
+                for skill in skills
+            ]
+            parts.append("# Available skills\n\n" + "\n\n".join(blocks))
+        return "\n\n".join(parts)
+
+
 class AgentContext(SubagentContext):
     """The interactive per-update context: the chat plus a Messaging handle.
 
-    Built for each Telegram update (see ``create_agent_context``).
+    Built for each Telegram update (see :mod:`context_factory`).
     Subagents never receive one; they receive the silent context returned
     by ``new_subagent_context``.
     """
@@ -184,7 +199,6 @@ class AgentContext(SubagentContext):
 
     @property
     def conversation(self) -> "Conversation":
-        assert self._agent_data.conversation is not None
         return self._agent_data.conversation
 
     @conversation.setter
@@ -193,14 +207,16 @@ class AgentContext(SubagentContext):
 
     @property
     def settings(self) -> "UserSettings":
-        if self._agent_data.settings is not None:
-            return self._agent_data.settings
-        assert self.user_data.settings is not None
-        return self.user_data.settings
+        return self._agent_data.settings
 
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
         self._agent_data.settings = value
+        # Unthreaded ('all' category) runs share the template object, so a
+        # command that swaps the settings object (e.g. /settings_reset) must
+        # re-point the template too, or later runs read a stale object.
+        if self.message_thread_id is None:
+            self.user_data.settings = value
 
     @property
     def message_text(self) -> str:
@@ -272,14 +288,6 @@ class AgentContext(SubagentContext):
         self._agent_data.subagents_restored = value
 
     @property
-    def conversation_loaded(self) -> bool:
-        return self._agent_data.conversation is not None
-
-    @property
-    def settings_agent_loaded(self) -> bool:
-        return self._agent_data.settings is not None
-
-    @property
     def settings_loaded(self) -> bool:
         return self.user_data.settings is not None
 
@@ -293,26 +301,7 @@ class AgentContext(SubagentContext):
 
     @property
     def system_prompt(self) -> str:
-        base = self.settings.system_prompt
-        parts = [base]
-        profile = self.settings.user_profile
-        if profile:
-            parts.append(
-                "The following is user-provided background information. Use it only when relevant.\n"
-                "<user_profile>\n"
-                f"{profile.strip()}\n"
-                "</user_profile>"
-            )
-        skills = get_active_skills()
-        if skills:
-            blocks = [
-                f"## {skill.name}\n"
-                f"- Path: {skill.sandbox_path}\n"
-                f"{skill.description}".rstrip()
-                for skill in skills
-            ]
-            parts.append("# Available skills\n\n" + "\n\n".join(blocks))
-        return "\n\n".join(parts)
+        return _system_prompt_for(self.settings)
 
     def new_subagent_context(self,
                              conversation: Conversation) -> SubagentContext:
@@ -354,8 +343,7 @@ class AgentContext(SubagentContext):
         """
         agent_data = AgentData(
             conversation=conversation,
-            settings=(copy.deepcopy(self._agent_data.settings)
-                      if self._agent_data.settings is not None else None),
+            settings=copy.deepcopy(self._agent_data.settings),
         )
         return AgentContext(
             update=self.update,
@@ -370,96 +358,3 @@ class AgentContext(SubagentContext):
             command_text=self.command_text,
             command_name=self.command_name,
         )
-
-
-def _ensure_user_data(user_data_dict: dict) -> tuple[UserData, dict]:
-    """Fetch (or lazily create) this user's state inside PTB's per-user
-    dict: the ``UserData`` itself plus the agent-data-keyed map of
-    ``AgentData``. PTB hands us a plain dict, so missing entries are
-    normal on a user's first update.
-    """
-    user_data = user_data_dict.get(_USER_DATA_KEY)
-    if not isinstance(user_data, UserData):
-        user_data = UserData()
-        user_data_dict[_USER_DATA_KEY] = user_data
-    agent_data_map = user_data_dict.get(_AGENT_DATA_KEY)
-    if not isinstance(agent_data_map, dict):
-        agent_data_map = {}
-        user_data_dict[_AGENT_DATA_KEY] = agent_data_map
-    return user_data, agent_data_map
-
-
-def _agent_data_for(agent_data_map: dict, thread_id: int | None) -> AgentData:
-    """Fetch (or lazily create) the state of one agent run. Unthreaded
-    chats have no thread id, so they share the None entry."""
-    agent_data = agent_data_map.get(thread_id)
-    if not isinstance(agent_data, AgentData):
-        agent_data = AgentData()
-        agent_data_map[thread_id] = agent_data
-    return agent_data
-
-
-def _parse_command_text(text: str) -> str:
-    """Everything after the command token (the arguments), stripped."""
-    _, _, args = text.partition(' ')
-    return args.strip()
-
-
-def _parse_command_name(text: str) -> str:
-    """The bare, lowercased command name of a message text ('' when it is
-    not one).
-
-    Lowercased because that is how PTB dispatches: registered names are
-    lowercased and the incoming token is matched lowercased, so ``/MODEL``
-    runs the ``model`` handler and would otherwise miss the table. The
-    ``@mention`` is stripped too: ``/start@MyBot arg`` yields ``start`` -
-    the mention addresses the bot, not the command, so carrying it would
-    render usage lines like ``/start@MyBot <text>``.
-    """
-    if not text.startswith("/"):
-        return ""
-    token = text[1:].split(maxsplit=1)[0]
-    return token.partition('@')[0].lower()
-
-
-def create_agent_context(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-) -> AgentContext:
-    chat = update.effective_chat
-    assert chat is not None
-    user = update.effective_user
-    assert user is not None
-    message = update.message
-    assert message is not None
-    user_data_dict = context.user_data
-    assert user_data_dict is not None
-    user_data, agent_data_map = _ensure_user_data(user_data_dict)
-    effective = update.effective_message
-    thread_id = getattr(effective, 'message_thread_id', None)
-    agent_data = _agent_data_for(agent_data_map, thread_id)
-    text = message.text or message.caption or ''
-    return AgentContext(
-        update=update,
-        context=context,
-        bot=context.bot,
-        chat=chat,
-        user=user,
-        message=message,
-        user_data=user_data,
-        agent_data=agent_data,
-        message_thread_id=thread_id,
-        command_text=_parse_command_text(text),
-        command_name=_parse_command_name(text),
-    )
-
-
-def callback_adapter(func):
-    import functools
-
-    @functools.wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        ctx = create_agent_context(update, context)
-        return await func(ctx)
-
-    return wrapper

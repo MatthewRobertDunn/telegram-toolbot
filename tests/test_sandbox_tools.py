@@ -1169,7 +1169,7 @@ class TestToolResultImageContract(unittest.IsolatedAsyncioTestCase):
         with _patched_manager(manager), \
              unittest.mock.patch.object(run_llm_mod, 'client', fake_client):
             ctx = mock_ctx(bot=bot, conversation=[])
-            ctx.user_data.settings = SimpleNamespace(  # type: ignore[assignment]
+            ctx.settings = SimpleNamespace(  # type: ignore[assignment]
                 show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
                 thinking_keep=False)
             conversation = Conversation()
