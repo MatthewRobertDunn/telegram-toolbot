@@ -196,8 +196,6 @@ async def _drop_dangling_thinking(ctx: AgentContext) -> None:
     to belong to, so the history entry and its Telegram post go. A finished
     reply has its answer after the thinking, so this is a no-op there.
     """
-    if not ctx.conversation_loaded:
-        return
     for thinking in ctx.conversation.pop_trailing_thinking():
         for message_id in thinking.telegram_message_ids:
             try:
@@ -229,13 +227,10 @@ async def _run_item(item: WorkItem) -> None:
         # Single persistence point: every dequeued job is persisted here -
         # replies, /undo, /regenerate, /retry, /impersonate, /compact and
         # parent wakeups alike. A wakeup with an empty inbox still rewrites
-        # the unchanged conversation, which is harmless. Only when the
-        # thread has a conversation: a bare context would trip
-        # ctx.conversation's assert.
-        if item.ctx.conversation_loaded:
-            await conversation_store.save_conversation(
-                item.ctx.user_id, item.ctx.message_thread_id,
-                item.ctx.conversation)
+        # the unchanged conversation, which is harmless.
+        await conversation_store.save_conversation(
+            item.ctx.user_id, item.ctx.message_thread_id,
+            item.ctx.conversation)
     finally:
         item.done.set()
 
