@@ -6,7 +6,7 @@ import shlex
 from collections.abc import Mapping
 from typing import Any
 
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from sandbox import manager
 
 WORKSPACE_ROOT = "/workspace"
@@ -27,12 +27,12 @@ def _resolve_path(path: str) -> str:
 # Private to this package; its tests may reach in, nothing else should use
 # it. The manager learns where the marks live (watch_read_marks) so a
 # destroy/reset can clear them along with the files they refer to.
-def _mark_read(ctx: AgentContext, path: str) -> None:
+def _mark_read(ctx: SubagentContext, path: str) -> None:
     manager.watch_read_marks(ctx.user_id, ctx.user_data)
     ctx.user_data.sandbox_read_files.add(path)
 
 
-def _ensure_read(ctx: AgentContext, path: str, tool: str) -> str | None:
+def _ensure_read(ctx: SubagentContext, path: str, tool: str) -> str | None:
     if path not in ctx.user_data.sandbox_read_files:
         return (f"Error: file has not been read. Use the read tool on "
                 f"{path} before using the {tool} tool on it.")

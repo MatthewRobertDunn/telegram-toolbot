@@ -13,7 +13,7 @@
    that uses it (subagents clone the context *and* pass the conversation).
 2. **How to present the run to the user.** It posts Telegram drafts, tool-call
    announcements, thinking blocks and inbox receipts itself, deciding *who it
-   is running for* from `isinstance(ctx, ChatUpdateContext)` plus a
+   is running for* from `isinstance(ctx, AgentContext)` plus a
    `conversation is ctx.conversation` identity check.
 
 This plan removes both leaks. After it, `run_llm` is a pure loop over a
@@ -24,7 +24,7 @@ conversation and what presentation to give it.
 
 ### The seam
 
-Add `ChatUpdateContext.detached_context(conversation, *, thinking=None)`.
+Add `AgentContext.detached_context(conversation, *, thinking=None)`.
 The clone carries the conversation, so `run_llm` reads `ctx.conversation`
 only and the `conversation=` keyword disappears.
 
@@ -36,7 +36,7 @@ detached interactive runs use the *sharing* model:
 |---|---|---|
 | `user_data` | **shared** | sandbox read marks, settings template |
 | `user_id`, `message_thread_id` | **shared** | tool identity (sandbox, memory, journal) |
-| effective settings | **copied** into new `ThreadData` | threaded chats own their own settings; `AgentContext.settings` resolves `thread_data.settings` first, so a clone that left it `None` would silently read the user template instead of the thread's |
+| effective settings | **copied** into new `ThreadData` | threaded chats own their own settings; `SubagentContext.settings` resolves `thread_data.settings` first, so a clone that left it `None` would silently read the user template instead of the thread's |
 | `thread_data` | **fresh** | no generation queue, epoch, or subagent records to deadlock or corrupt |
 | `messaging` / `bot` / `chat` | **carried** | compaction and impersonation stream to the user |
 | `conversation` | **the given one** | fresh session id, detached history |

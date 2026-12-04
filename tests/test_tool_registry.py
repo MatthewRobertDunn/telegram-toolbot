@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import tool_registry
 import tool_registration
 from tool_registration import register_tools
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import SubagentContext, AgentContext
 from tool_registry import (BOTH, PARENT, SUBAGENT, ToolRegistry, agent_tool,
                            all_tools, definitions_for, tools_for)
 import tool_registration
@@ -92,7 +92,7 @@ class TestToolSurface(unittest.TestCase):
                 continue
             params = list(inspect.signature(tool.func).parameters.values())
             with self.subTest(tool=tool.name):
-                self.assertIs(params[0].annotation, AgentContext)
+                self.assertIs(params[0].annotation, SubagentContext)
 
 
 class TestDefinitions(unittest.TestCase):
@@ -196,12 +196,12 @@ class TestDeclaration(unittest.TestCase):
         # silent-usable, so reject the declaration outright.
         with self.assertRaises(ValueError):
             @agent_tool(description="x", scope=BOTH)
-            async def leaky(ctx: ChatUpdateContext) -> str:
+            async def leaky(ctx: AgentContext) -> str:
                 return ""
 
     def test_interactive_context_is_fine_for_the_parent(self):
         @agent_tool(description="x")
-        async def parent_only(ctx: ChatUpdateContext) -> str:
+        async def parent_only(ctx: AgentContext) -> str:
             return ""
 
         self.assertTrue(getattr(parent_only, '_needs_ctx'))

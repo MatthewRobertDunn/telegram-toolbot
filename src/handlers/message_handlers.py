@@ -1,9 +1,9 @@
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from handlers.middleware import handler
 from handlers.generation_queue import submit_generation
 
 
-def stop_generation(ctx: ChatUpdateContext) -> bool:
+def stop_generation(ctx: AgentContext) -> bool:
     task = ctx.generation_task
     if task is None or task.done():
         ctx.generation_task = None
@@ -14,7 +14,7 @@ def stop_generation(ctx: ChatUpdateContext) -> bool:
 
 
 @handler
-async def text_message_handler(ctx: ChatUpdateContext):
+async def text_message_handler(ctx: AgentContext):
     text = ctx.message.text or ctx.message.caption
     if not text:
         return

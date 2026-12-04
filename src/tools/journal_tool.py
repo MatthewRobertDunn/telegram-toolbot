@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from tool_registry import BOTH, agent_tool
 
 from persistence.journal_store import (
@@ -17,14 +17,14 @@ from persistence.journal_store import (
 logger = logging.getLogger(__name__)
 
 
-def _user_timezone(ctx: AgentContext) -> str:
+def _user_timezone(ctx: SubagentContext) -> str:
     try:
         return ctx.settings.timezone
     except Exception:
         return "UTC"
 
 
-def _now_in_user_timezone(ctx: AgentContext) -> tuple[str, int]:
+def _now_in_user_timezone(ctx: SubagentContext) -> tuple[str, int]:
     name = _user_timezone(ctx)
     try:
         tz = ZoneInfo(name)
@@ -76,7 +76,7 @@ def _format_entry(record: JournalEntry) -> str:
             "description": "Entry content, plain text.",
         },
     })
-async def journal_add(ctx: AgentContext, topic: str, entry: str) -> str:
+async def journal_add(ctx: SubagentContext, topic: str, entry: str) -> str:
     created, created_epoch_ms = _now_in_user_timezone(ctx)
     try:
         async with create_journal_store() as store:
@@ -104,7 +104,7 @@ async def journal_add(ctx: AgentContext, topic: str, entry: str) -> str:
             "description": "Entry IDs to retrieve (max 50).",
         },
     })
-async def journal_get(ctx: AgentContext, ids: list[int]) -> str:
+async def journal_get(ctx: SubagentContext, ids: list[int]) -> str:
     if not isinstance(ids, (list, tuple)):
         return "Error: ids must be an array of entry IDs."
     if len(ids) == 0:
@@ -147,7 +147,7 @@ async def journal_get(ctx: AgentContext, ids: list[int]) -> str:
             "description": "ID of entry to delete.",
         },
     })
-async def journal_delete(ctx: AgentContext, id: int) -> str:
+async def journal_delete(ctx: SubagentContext, id: int) -> str:
     try:
         async with create_journal_store() as store:
             deleted = await store.delete_entry(
@@ -186,7 +186,7 @@ async def journal_delete(ctx: AgentContext, id: int) -> str:
             "description": ("Replace all matches (default false)"),
         },
     })
-async def journal_edit(ctx: AgentContext, id: int,
+async def journal_edit(ctx: SubagentContext, id: int,
                        oldString: str, newString: str,
                        replaceAll: bool | None = None) -> str:
     try:
@@ -235,7 +235,7 @@ async def journal_edit(ctx: AgentContext, id: int,
                             "max 128 characters)"),
         },
     })
-async def journal_topic_edit(ctx: AgentContext, id: int,
+async def journal_topic_edit(ctx: SubagentContext, id: int,
                              oldTopic: str, newTopic: str) -> str:
     try:
         async with create_journal_store() as store:
@@ -295,7 +295,7 @@ async def journal_topic_edit(ctx: AgentContext, id: int,
             "description": "Max entries, 1-50 (default 50).",
         },
     })
-async def journal_query(ctx: AgentContext,
+async def journal_query(ctx: SubagentContext,
                         cursor: int | None = None,
                         start: str | None = None,
                         query: str | None = None,
@@ -352,7 +352,7 @@ async def journal_query(ctx: AgentContext,
         "List distinct journal topics, one per line, alphabetically. Use to "
         "discover categories before creating/searching; prefer existing "
         "topics."))
-async def journal_list_topics(ctx: AgentContext) -> str:
+async def journal_list_topics(ctx: SubagentContext) -> str:
     try:
         async with create_journal_store() as store:
             topics = await store.list_topics(user_id=ctx.user_id)

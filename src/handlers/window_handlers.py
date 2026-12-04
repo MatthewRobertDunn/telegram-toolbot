@@ -2,7 +2,7 @@ import random
 
 from telegram.error import TelegramError
 
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from command_registry import command
 from words import WORDS
 
@@ -11,7 +11,7 @@ MAX_TOPIC_NAME = 128
 
 
 @command('window_new', 'Open a new thread in this chat')
-async def window_new_command(ctx: ChatUpdateContext):
+async def window_new_command(ctx: AgentContext):
     """Open a new forum topic (thread), titled by the command text.
 
     Bare /window_new picks a random two-word title.

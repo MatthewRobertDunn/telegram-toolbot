@@ -26,7 +26,7 @@ from collections.abc import Awaitable
 from typing import Protocol, runtime_checkable
 
 from agent_inbox import (PARENT_ID, RUN_END_STATES, SubagentMessage)
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from .draft_streamer import DraftSink, DraftStreamer, NullDraftSink
 
 
@@ -70,7 +70,7 @@ class RunPresenter(Protocol):
 class NullPresenter:
     """A silent presenter: no drafts, no announcements, no receipts.
 
-    Subagents run against an ``AgentContext`` that has no chat at all, so
+    Subagents run against a ``SubagentContext`` that has no chat at all, so
     they get this; ``run_llm`` drives it identically to a real sink.
     """
 
@@ -105,7 +105,7 @@ class TelegramPresenter:
     from context identity.
     """
 
-    def __init__(self, ctx: ChatUpdateContext, *, thinking: bool = True):
+    def __init__(self, ctx: AgentContext, *, thinking: bool = True):
         self._ctx = ctx
         self._thinking = thinking
         # DraftStreamer self-disables when drafts aren't available (no _post

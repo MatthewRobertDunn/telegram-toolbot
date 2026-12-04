@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import config
 import http_client
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import SubagentContext, AgentContext
 from sandbox import manager
 from tool_registry import SUBAGENT, agent_tool
 from tool_result import ImageAttachment, ToolCallResult
@@ -290,7 +290,7 @@ def _error_text(e: BaseException) -> str:
     return detail[:MAX_ERROR_CHARS]
 
 
-async def _generate_image(ctx: AgentContext, prompt: str,
+async def _generate_image(ctx: SubagentContext, prompt: str,
                           resolution: str | None,
                           provider: str = DEFAULT_PROVIDER,
                           aspect_ratio: str | None = None) -> GeneratedImage | str:
@@ -412,7 +412,7 @@ _PROVIDER_PARAM = {
         "add_to_context": _ADD_TO_CONTEXT_PARAM,
     })
 async def generate_and_send_image(
-        ctx: ChatUpdateContext, prompt: str,
+        ctx: AgentContext, prompt: str,
         resolution: str | None = None,
         provider: str = DEFAULT_PROVIDER,
         send_to_chat: bool = True,
@@ -457,7 +457,7 @@ async def generate_and_send_image(
         "add_to_context": _ADD_TO_CONTEXT_PARAM,
     })
 async def generate_image_subagent(
-        ctx: AgentContext, prompt: str,
+        ctx: SubagentContext, prompt: str,
         resolution: str | None = None,
         provider: str = DEFAULT_PROVIDER,
         add_to_context: bool = False,

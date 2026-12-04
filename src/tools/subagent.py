@@ -2,7 +2,7 @@
 
 The main assistant is agent ``0`` (the root): it owns ``ctx.conversation``
 and its lifecycle belongs to the generation queue. Every spawned subagent
-gets its own fresh ``Conversation``, its own silent ``AgentContext`` (a
+gets its own fresh ``Conversation``, its own silent ``SubagentContext`` (a
 copy of the mutable state, with no way to reach the chat), an inbox, and
 an ``asyncio.Task`` running ``run_llm`` to completion in the background.
 
@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
                          SubagentStatus, address, clear_main_inbox,
                          conversation_epoch, get_main_inbox)
-from chat_update_context import AgentContext, ChatUpdateContext
+from chat_update_context import SubagentContext, AgentContext
 from conversation import Conversation
 from handlers.presenter import NullPresenter
 from handlers.run_llm import run_llm
@@ -70,7 +70,7 @@ _current_subagent: contextvars.ContextVar["SubagentRecord | None"] = (
 class SubagentRecord:
     id: str
     description: str
-    parent: ChatUpdateContext
+    parent: AgentContext
     # None while no task holds the conversation: sqlite is the source of
     # truth for an idle/failed/restored record.
     conversation: Conversation | None = None
@@ -119,12 +119,12 @@ def format_duration(seconds: float) -> str:
     return f"{hours}h{minutes:02d}m"
 
 
-def get_subagents(ctx: ChatUpdateContext) -> dict[str, SubagentRecord]:
+def get_subagents(ctx: AgentContext) -> dict[str, SubagentRecord]:
     return ctx.thread_data.subagents
 
 
 def cancel_all_subagents(
-        ctx: ChatUpdateContext) -> "asyncio.Task[None] | None":
+        ctx: AgentContext) -> "asyncio.Task[None] | None":
     """Cancel every tracked subagent (e.g. on /start reset).
 
     Stop notifications are suppressed (no parent is left to notify) and
@@ -146,7 +146,7 @@ def cancel_all_subagents(
     return _schedule_thread_purge(ctx)
 
 
-async def _purge_thread_state(ctx: ChatUpdateContext) -> None:
+async def _purge_thread_state(ctx: AgentContext) -> None:
     """Best-effort deletion of this thread's persisted subagent state."""
     try:
         await conversation_store.delete_thread_subagents(
@@ -164,7 +164,7 @@ async def _purge_thread_state(ctx: ChatUpdateContext) -> None:
 
 
 def _schedule_thread_purge(
-        ctx: ChatUpdateContext) -> "asyncio.Task[None] | None":
+        ctx: AgentContext) -> "asyncio.Task[None] | None":
     try:
         return asyncio.get_running_loop().create_task(_purge_thread_state(ctx))
     except RuntimeError:
@@ -173,12 +173,12 @@ def _schedule_thread_purge(
         return None
 
 
-def _running_count(ctx: ChatUpdateContext) -> int:
+def _running_count(ctx: AgentContext) -> int:
     return sum(1 for r in get_subagents(ctx).values()
                if r.status is SubagentStatus.RUNNING)
 
 
-def ensure_parent_wakeup(ctx: ChatUpdateContext) -> asyncio.Task:
+def ensure_parent_wakeup(ctx: AgentContext) -> asyncio.Task:
     """Queue a wakeup job for a delivery, whatever the parent is doing.
 
     Deliberately unconditional: an "is a parent loop running?" flag leaks True
@@ -190,7 +190,7 @@ def ensure_parent_wakeup(ctx: ChatUpdateContext) -> asyncio.Task:
         _wakeup_parent(ctx, conversation_epoch(ctx)))
 
 
-async def _notify_parent(ctx: ChatUpdateContext,
+async def _notify_parent(ctx: AgentContext,
                          message: SubagentMessage) -> None:
     """Deliver a message to the main agent and schedule its wakeup.
 
@@ -201,7 +201,7 @@ async def _notify_parent(ctx: ChatUpdateContext,
     ensure_parent_wakeup(ctx)
 
 
-async def _wakeup_parent(ctx: ChatUpdateContext, epoch: int) -> None:
+async def _wakeup_parent(ctx: AgentContext, epoch: int) -> None:
     # Imported late: generation_queue needs this module's tool getters at
     # its own import time, so a top-level import here would be circular.
     from handlers.generation_queue import generate_response, submit_task
@@ -228,14 +228,14 @@ async def _wakeup_parent(ctx: ChatUpdateContext, epoch: int) -> None:
         logger.error('parent wakeup failed', exc_info=True)
 
 
-async def _persist_status(parent: ChatUpdateContext, record: SubagentRecord,
+async def _persist_status(parent: AgentContext, record: SubagentRecord,
                           status: SubagentStatus) -> None:
     """Update only a record's persisted status."""
     await conversation_store.update_subagent_status(
         parent.user_id, parent.message_thread_id, record.id, str(status))
 
 
-async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
+async def _run_subagent(parent: AgentContext, record: SubagentRecord,
                         model: str | None) -> None:
     conversation = record.conversation
     assert conversation is not None
@@ -360,7 +360,7 @@ async def _run_subagent(parent: ChatUpdateContext, record: SubagentRecord,
                             "default."),
         },
     })
-async def subagent_start(ctx: ChatUpdateContext, description: str,
+async def subagent_start(ctx: AgentContext, description: str,
                          prompt: str, model: str | None = None) -> str:
     description = description.strip()
     if not description:
@@ -411,7 +411,7 @@ async def subagent_start(ctx: ChatUpdateContext, description: str,
 
 @agent_tool(
     description=("List subagents with ids, statuses, and runtimes."))
-async def subagent_list(ctx: ChatUpdateContext) -> str:
+async def subagent_list(ctx: AgentContext) -> str:
     subs = get_subagents(ctx)
     if not subs:
         return "No subagents."
@@ -434,7 +434,7 @@ async def subagent_list(ctx: ChatUpdateContext) -> str:
             "description": "Subagent id from subagent_start",
         },
     })
-async def subagent_stop(ctx: ChatUpdateContext, id: str) -> str:
+async def subagent_stop(ctx: AgentContext, id: str) -> str:
     subs = get_subagents(ctx)
     record = subs.get(id)
     if record is None:
@@ -471,7 +471,7 @@ async def subagent_stop(ctx: ChatUpdateContext, id: str) -> str:
             "description": "Message for subagent",
         },
     })
-async def subagent_steer(ctx: ChatUpdateContext, id: str,
+async def subagent_steer(ctx: AgentContext, id: str,
                          message: str) -> str:
     subs = get_subagents(ctx)
     record = subs.get(id)
@@ -518,7 +518,7 @@ async def subagent_steer(ctx: ChatUpdateContext, id: str,
             "description": "Progress update for parent",
         },
     })
-async def subagent_send_to_parent(ctx: AgentContext,
+async def subagent_send_to_parent(ctx: SubagentContext,
                                   message: str) -> str:
     """Send a progress update back to the parent assistant.
 
@@ -544,7 +544,7 @@ async def subagent_send_to_parent(ctx: AgentContext,
     return "Status sent to parent."
 
 
-async def restore_subagents(ctx: ChatUpdateContext) -> None:
+async def restore_subagents(ctx: AgentContext) -> None:
     """Rebuild this thread's subagent records from sqlite, once.
 
     Called from ``middleware.init_conversation`` after the main

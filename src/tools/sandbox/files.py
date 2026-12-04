@@ -3,7 +3,7 @@
 import posixpath
 import shlex
 
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from sandbox import manager
 from tool_registry import BOTH, agent_tool
 
@@ -40,7 +40,7 @@ from .common import (_ensure_read, _mark_read, _resolve_path, _run_helper,
             "description": ("Max lines to read (default 2000)."),
         },
     })
-async def read(ctx: AgentContext, filePath: str,
+async def read(ctx: SubagentContext, filePath: str,
                offset: int | None = None, limit: int | None = None) -> str:
     path = _resolve_path(filePath)
     args = ["--path", path]
@@ -108,7 +108,7 @@ async def read(ctx: AgentContext, filePath: str,
             "description": "Content to write.",
         },
     })
-async def write(ctx: AgentContext, filePath: str, content: str) -> str:
+async def write(ctx: SubagentContext, filePath: str, content: str) -> str:
     path = _resolve_path(filePath)
     check = await manager.exec(
         ctx.user_id, f"test -e {shlex.quote(path)}")
@@ -160,7 +160,7 @@ async def write(ctx: AgentContext, filePath: str, content: str) -> str:
             "description": ("Replace all matches (default false)"),
         },
     })
-async def edit(ctx: AgentContext, filePath: str, oldString: str,
+async def edit(ctx: SubagentContext, filePath: str, oldString: str,
                newString: str, replaceAll: bool | None = None) -> str:
     path = _resolve_path(filePath)
     error = _ensure_read(ctx, path, "edit")
@@ -219,7 +219,7 @@ async def edit(ctx: AgentContext, filePath: str, oldString: str,
             "description": ("Full patch text describing all changes"),
         },
     })
-async def patch(ctx: AgentContext, patchText: str) -> str:
+async def patch(ctx: SubagentContext, patchText: str) -> str:
     result = await manager.exec(
         ctx.user_id, "apply-patch-py", stdin_data=patchText.encode())
     if result["timeout"]:

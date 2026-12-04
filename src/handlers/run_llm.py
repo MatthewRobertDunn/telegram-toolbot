@@ -9,7 +9,7 @@ import config
 from agent_inbox import SubagentInbox, SubagentMessage
 from async_utils import atomic, atomic_call
 from tool_registry import ToolSurface
-from chat_update_context import AgentContext
+from chat_update_context import SubagentContext
 from conversation import Conversation, ConversationMessage
 from user_settings import UserSettings
 from .draft_streamer import DraftSink
@@ -70,7 +70,7 @@ def _non_retryable(error: Exception) -> bool:
     return isinstance(status, int) and status in (401, 403)
 
 
-async def execute_tool_call(ctx: AgentContext, tool_call,
+async def execute_tool_call(ctx: SubagentContext, tool_call,
                             tool_map: dict) -> str | ToolCallResult:
     name = tool_call.function.name
     func = tool_map.get(name)
@@ -247,7 +247,7 @@ async def _one_completion(cfg: RunConfig,
     return None
 
 
-async def _dispatch_tool_calls(ctx: AgentContext,
+async def _dispatch_tool_calls(ctx: SubagentContext,
                                conversation: Conversation,
                                message: ConsumeStreamResult,
                                tool_map: dict,
@@ -305,7 +305,7 @@ async def _dispatch_tool_calls(ctx: AgentContext,
                                "(a tool attached this image)")
 
 
-async def run_llm(ctx: AgentContext,
+async def run_llm(ctx: SubagentContext,
                   model: str | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,

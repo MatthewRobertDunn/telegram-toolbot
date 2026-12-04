@@ -1,7 +1,7 @@
 """Telegram delivery: everything that writes to the user-visible chat.
 
-A ``Messaging`` handle exists only on ``ChatUpdateContext`` (the
-interactive context). Subagents work through ``AgentContext``,
+A ``Messaging`` handle exists only on ``AgentContext`` (the
+interactive context). Subagents work through ``SubagentContext``,
 which has no ``messaging`` attribute and no bot reference at all, so a
 subagent tool has no code path to the chat even if it wanted one.
 """
@@ -17,7 +17,7 @@ from telegram.helpers import escape_markdown
 import html
 
 if TYPE_CHECKING:
-    from chat_update_context import ChatUpdateContext
+    from chat_update_context import AgentContext
 
 logger = logging.getLogger(__name__)
 MAX_MSG_LEN = 4000
@@ -30,7 +30,7 @@ class Messaging:
     """The chat-writing half of an interactive context, exposed as
     ``ctx.messaging``."""
 
-    def __init__(self, ctx: "ChatUpdateContext") -> None:
+    def __init__(self, ctx: "AgentContext") -> None:
         self._ctx = ctx
 
     async def send_rich_message(self, text: str) -> list:

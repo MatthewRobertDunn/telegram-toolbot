@@ -3,7 +3,7 @@ import copy
 import functools
 import logging
 
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from persistence.conversation_store import load_conversation
 from persistence.settings_store import load_settings, save_settings
 from conversation import Conversation
@@ -23,7 +23,7 @@ def handler(func):
     """
 
     @functools.wraps(func)
-    async def wrapper(ctx: ChatUpdateContext):
+    async def wrapper(ctx: AgentContext):
         user_id = ctx.user_id
         allowed = ctx.context.bot_data.get('allowed_ids', [])
         if allowed and user_id not in allowed:
@@ -62,7 +62,7 @@ def settings(func):
     """
 
     @functools.wraps(func)
-    async def wrapper(ctx: ChatUpdateContext):
+    async def wrapper(ctx: AgentContext):
         result = await func(ctx)
         if ctx.message_thread_id is None:
             # Unthreaded chat (the 'all' category): the thread shares the
@@ -78,7 +78,7 @@ def settings(func):
     return wrapper
 
 
-async def init_conversation(ctx: ChatUpdateContext):
+async def init_conversation(ctx: AgentContext):
     if not ctx.settings_loaded:
         ctx.user_data.settings = (
             await load_settings(ctx.user_id, None)

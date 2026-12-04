@@ -6,7 +6,7 @@ interactive middleware every command needs:
 
     @command('model', 'Set the model to use', usage=MODEL_USAGE)
     @settings
-    async def model_command(ctx: ChatUpdateContext): ...
+    async def model_command(ctx: AgentContext): ...
 
 The decorator wraps the function in ``handlers.middleware.handler``
 (authorisation, state initialisation and the error boundary) and records

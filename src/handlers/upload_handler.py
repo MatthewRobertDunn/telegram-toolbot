@@ -3,7 +3,7 @@ import os
 import time
 from typing import Any
 
-from chat_update_context import ChatUpdateContext
+from chat_update_context import AgentContext
 from handlers.middleware import handler
 from handlers.generation_queue import submit_generation
 from sandbox import manager
@@ -31,7 +31,7 @@ def _fallback_name(media: Any, file: Any) -> str:
 
 
 @handler
-async def upload_handler(ctx: ChatUpdateContext):
+async def upload_handler(ctx: AgentContext):
     msg = ctx.message
     media = _get_media(msg)
     if media is None:
