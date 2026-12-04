@@ -314,15 +314,11 @@ class AgentContext(SubagentContext):
         read marks are not reachable from here, which is what makes an
         accidental mutation impossible rather than merely discouraged.
         """
-        effective = self._agent_data.settings
-        if effective is None:
-            effective = self.user_data.settings
         return SubagentContext(
             user_id=self.user_id,
             user_data=UserData(),
             conversation=conversation,
-            settings=(copy.deepcopy(effective)
-                      if effective is not None else None),
+            settings=copy.deepcopy(self.settings),
         )
 
     def detached_context(self,
@@ -343,7 +339,7 @@ class AgentContext(SubagentContext):
         """
         agent_data = AgentData(
             conversation=conversation,
-            settings=copy.deepcopy(self._agent_data.settings),
+            settings=copy.deepcopy(self.settings),
         )
         return AgentContext(
             update=self.update,
