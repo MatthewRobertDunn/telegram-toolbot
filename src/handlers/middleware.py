@@ -1,25 +1,20 @@
 import asyncio
-import copy
 import functools
 import logging
 
 from agent_context import AgentContext
-from persistence.conversation_store import load_conversation
-from persistence.settings_store import load_settings, save_settings
-from conversation import Conversation
-from user_settings import UserSettings
+from persistence.settings_store import save_settings
 
 logger = logging.getLogger(__name__)
 
 
 def handler(func):
-    """Authorize, initialise state, then run the command behind an error
-    boundary.
+    """Authorize, then run the command behind an error boundary.
 
-    The allowlist check and ``init_conversation`` stay outside the boundary,
-    which wraps only the command: a crash in a handler is logged and
-    answered with a terse message instead of vanishing into PTB's update
-    loop, where the user would simply see nothing happen.
+    The allowlist check stays outside the boundary, which wraps only the
+    command: a crash in a handler is logged and answered with a terse
+    message instead of vanishing into PTB's update loop, where the user
+    would simply see nothing happen.
     """
 
     @functools.wraps(func)
@@ -30,7 +25,6 @@ def handler(func):
             await ctx.messaging.send_message(
                 f'You are not authorized to use this chatbot. Your user ID is {user_id}.')
             return
-        await init_conversation(ctx)
         try:
             return await func(ctx)
         except asyncio.CancelledError:
@@ -75,41 +69,3 @@ def settings(func):
                 ctx.user_id, ctx.message_thread_id, ctx.settings)
         return result
     return wrapper
-
-
-async def init_conversation(ctx: AgentContext):
-    if not ctx.settings_loaded:
-        ctx.user_data.settings = (
-            await load_settings(ctx.user_id, None)
-            or UserSettings.default()
-        )
-    if not ctx.settings_agent_loaded:
-        if ctx.message_thread_id is None:
-            # Unthreaded chat: the thread aliases the user's template
-            # object in place, so a write through the thread is a write
-            # to the template - that is what lets a setting changed
-            # without a thread be inherited by every thread created
-            # afterwards.
-            assert ctx.user_data.settings is not None
-            ctx.settings = ctx.user_data.settings
-        else:
-            # Threaded chat: the thread gets its own deep copy of the
-            # template, so changes here never leak into the template or
-            # other threads.
-            per_thread = await load_settings(
-                ctx.user_id, ctx.message_thread_id)
-            if per_thread is None:
-                assert ctx.user_data.settings is not None
-                per_thread = copy.deepcopy(ctx.user_data.settings)
-                await save_settings(
-                    ctx.user_id, ctx.message_thread_id, per_thread)
-            ctx.settings = per_thread
-    if not ctx.conversation_loaded:
-        logger.info('Initializing conversation for user %d', ctx.user_id)
-        ctx.conversation = await load_conversation(
-            ctx.user_id, ctx.message_thread_id) or Conversation()
-    ctx.conversation.set_system_head(ctx.system_prompt)
-    # Rebuild this thread's subagent records from sqlite (once per thread;
-    # the function guards itself). Imported locally to avoid a cycle.
-    from tools.subagent import restore_subagents
-    await restore_subagents(ctx)

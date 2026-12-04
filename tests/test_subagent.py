@@ -1022,7 +1022,7 @@ class TestAnnounceTools(unittest.IsolatedAsyncioTestCase):
             completions=SimpleNamespace(create=fake_create)))
         ctx = _ctx()
         ctx.bot = _fake_bot()
-        ctx.user_data.settings = SimpleNamespace(  # type: ignore[assignment]
+        ctx.settings = SimpleNamespace(  # type: ignore[assignment]
             show_tool_output=True, model='m', temperature=1.0, top_p=0.95)
         send = unittest.mock.AsyncMock(return_value=[9])
         run_ctx = ctx.detached_context(Conversation())
@@ -1054,7 +1054,7 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
         from conversation import Conversation
         ctx = _ctx()
         ctx.bot = _fake_bot()
-        ctx.user_data.settings = SimpleNamespace(  # type: ignore[assignment]
+        ctx.settings = SimpleNamespace(  # type: ignore[assignment]
             show_tool_output=show_tool_output, model='m',
             temperature=1.0, top_p=0.95)
         conversation = Conversation()

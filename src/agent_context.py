@@ -35,6 +35,7 @@ isolation rules.
 
 import asyncio
 import copy
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -44,11 +45,15 @@ from telegram.ext import ContextTypes
 from conversation import Conversation
 from messaging import Messaging
 from skills_store import get_active_skills
+from persistence.conversation_store import load_conversation
+from persistence.settings_store import load_settings, save_settings
+from user_settings import UserSettings
 
 if TYPE_CHECKING:
     from agent_inbox import SubagentInbox
     from tools.subagent import SubagentRecord
-    from user_settings import UserSettings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -63,8 +68,8 @@ class AgentData:
     (restored from sqlite on first init).
     """
 
-    conversation: Conversation | None = None
-    settings: "UserSettings | None" = None
+    conversation: Conversation
+    settings: "UserSettings"
     generation_task: asyncio.Task | None = None
     generation_worker: asyncio.Task | None = None
     generation_queue: asyncio.Queue | None = None
@@ -72,7 +77,7 @@ class AgentData:
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
     # One-shot guard: the agent run's subagent records are restored from
-    # sqlite once, on the first init_conversation.
+    # sqlite once, on the first create_agent_context.
     subagents_restored: bool = False
 
 
@@ -145,6 +150,29 @@ class SubagentContext:
         self._settings = value
 
 
+def _system_prompt_for(settings: "UserSettings") -> str:
+        base = settings.system_prompt
+        parts = [base]
+        profile = settings.user_profile
+        if profile:
+            parts.append(
+                "The following is user-provided background information. Use it only when relevant.\n"
+                "<user_profile>\n"
+                f"{profile.strip()}\n"
+                "</user_profile>"
+            )
+        skills = get_active_skills()
+        if skills:
+            blocks = [
+                f"## {skill.name}\n"
+                f"- Path: {skill.sandbox_path}\n"
+                f"{skill.description}".rstrip()
+                for skill in skills
+            ]
+            parts.append("# Available skills\n\n" + "\n\n".join(blocks))
+        return "\n\n".join(parts)
+
+
 class AgentContext(SubagentContext):
     """The interactive per-update context: the chat plus a Messaging handle.
 
@@ -184,7 +212,6 @@ class AgentContext(SubagentContext):
 
     @property
     def conversation(self) -> "Conversation":
-        assert self._agent_data.conversation is not None
         return self._agent_data.conversation
 
     @conversation.setter
@@ -193,10 +220,7 @@ class AgentContext(SubagentContext):
 
     @property
     def settings(self) -> "UserSettings":
-        if self._agent_data.settings is not None:
-            return self._agent_data.settings
-        assert self.user_data.settings is not None
-        return self.user_data.settings
+        return self._agent_data.settings
 
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
@@ -272,14 +296,6 @@ class AgentContext(SubagentContext):
         self._agent_data.subagents_restored = value
 
     @property
-    def conversation_loaded(self) -> bool:
-        return self._agent_data.conversation is not None
-
-    @property
-    def settings_agent_loaded(self) -> bool:
-        return self._agent_data.settings is not None
-
-    @property
     def settings_loaded(self) -> bool:
         return self.user_data.settings is not None
 
@@ -293,26 +309,7 @@ class AgentContext(SubagentContext):
 
     @property
     def system_prompt(self) -> str:
-        base = self.settings.system_prompt
-        parts = [base]
-        profile = self.settings.user_profile
-        if profile:
-            parts.append(
-                "The following is user-provided background information. Use it only when relevant.\n"
-                "<user_profile>\n"
-                f"{profile.strip()}\n"
-                "</user_profile>"
-            )
-        skills = get_active_skills()
-        if skills:
-            blocks = [
-                f"## {skill.name}\n"
-                f"- Path: {skill.sandbox_path}\n"
-                f"{skill.description}".rstrip()
-                for skill in skills
-            ]
-            parts.append("# Available skills\n\n" + "\n\n".join(blocks))
-        return "\n\n".join(parts)
+        return _system_prompt_for(self.settings)
 
     def new_subagent_context(self,
                              conversation: Conversation) -> SubagentContext:
@@ -354,8 +351,7 @@ class AgentContext(SubagentContext):
         """
         agent_data = AgentData(
             conversation=conversation,
-            settings=(copy.deepcopy(self._agent_data.settings)
-                      if self._agent_data.settings is not None else None),
+            settings=copy.deepcopy(self._agent_data.settings),
         )
         return AgentContext(
             update=self.update,
@@ -389,16 +385,6 @@ def _ensure_user_data(user_data_dict: dict) -> tuple[UserData, dict]:
     return user_data, agent_data_map
 
 
-def _agent_data_for(agent_data_map: dict, thread_id: int | None) -> AgentData:
-    """Fetch (or lazily create) the state of one agent run. Unthreaded
-    chats have no thread id, so they share the None entry."""
-    agent_data = agent_data_map.get(thread_id)
-    if not isinstance(agent_data, AgentData):
-        agent_data = AgentData()
-        agent_data_map[thread_id] = agent_data
-    return agent_data
-
-
 def _parse_command_text(text: str) -> str:
     """Everything after the command token (the arguments), stripped."""
     _, _, args = text.partition(' ')
@@ -422,7 +408,7 @@ def _parse_command_name(text: str) -> str:
     return token.partition('@')[0].lower()
 
 
-def create_agent_context(
+async def create_agent_context(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> AgentContext:
@@ -437,9 +423,39 @@ def create_agent_context(
     user_data, agent_data_map = _ensure_user_data(user_data_dict)
     effective = update.effective_message
     thread_id = getattr(effective, 'message_thread_id', None)
-    agent_data = _agent_data_for(agent_data_map, thread_id)
     text = message.text or message.caption or ''
-    return AgentContext(
+
+    # Reuse the thread's existing AgentData if one was already created,
+    # so contexts for the same thread share state; otherwise load
+    # everything up front so AgentContext always receives a fully
+    # populated AgentData.
+    agent_data = agent_data_map.get(thread_id)
+    if not isinstance(agent_data, AgentData):
+        if user_data.settings is None:
+            user_data.settings = (
+                await load_settings(user.id, None)
+                or UserSettings.default()
+            )
+        if thread_id is None:
+            agent_settings = user_data.settings
+        else:
+            agent_settings = await load_settings(user.id, thread_id)
+            if agent_settings is None:
+                assert user_data.settings is not None
+                agent_settings = copy.deepcopy(user_data.settings)
+                await save_settings(user.id, thread_id, agent_settings)
+        conversation = await load_conversation(user.id, thread_id) or Conversation()
+        agent_data = AgentData(
+            conversation=conversation,
+            settings=agent_settings,
+        )
+        agent_data_map[thread_id] = agent_data
+
+    # Refresh the system head every update: settings (e.g. /systemprompt)
+    # may have changed since the conversation was created.
+    agent_data.conversation.set_system_head(_system_prompt_for(agent_data.settings))
+
+    ctx = AgentContext(
         update=update,
         context=context,
         bot=context.bot,
@@ -452,6 +468,11 @@ def create_agent_context(
         command_text=_parse_command_text(text),
         command_name=_parse_command_name(text),
     )
+    # Rebuild this thread's subagent records from sqlite (once per thread;
+    # the function guards itself). Imported locally to avoid a cycle.
+    from tools.subagent import restore_subagents
+    await restore_subagents(ctx)
+    return ctx
 
 
 def callback_adapter(func):
@@ -459,7 +480,7 @@ def callback_adapter(func):
 
     @functools.wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        ctx = create_agent_context(update, context)
+        ctx = await create_agent_context(update, context)
         return await func(ctx)
 
     return wrapper

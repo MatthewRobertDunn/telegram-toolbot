@@ -16,8 +16,22 @@ from persistence.conversation_store import (
     load_conversation as _load_conversation,
     save_conversation as _save_conversation,
 )
-from persistence.settings_store import SettingsStore
+from persistence.settings_store import SettingsStore, save_settings
 from conversation import Conversation, MAX_IMAGES
+from agent_context import create_agent_context
+from user_settings import UserSettings
+
+
+async def _ptb_pair(store: dict, thread_id):
+    """Build a context through the real factory, as PTB would per update."""
+    message = SimpleNamespace(text='hi', caption=None,
+                              message_thread_id=thread_id)
+    chat = SimpleNamespace(id=7, type='private')
+    user = SimpleNamespace(id=1, first_name='T', last_name='U')
+    update = SimpleNamespace(effective_chat=chat, effective_user=user,
+                             message=message, effective_message=message)
+    context = SimpleNamespace(user_data=store, bot=None, bot_data={})
+    return await create_agent_context(update, context)  # type: ignore[arg-type]
 from mock_context import mock_ctx
 
 
@@ -133,13 +147,18 @@ class ConversationPersistenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded.messages[-1]['content'], 'hello')
 
     async def test_init_conversation_loads_persisted_history(self):
-        from handlers.middleware import init_conversation
         conversation = Conversation([{'role': 'user', 'content': 'hello'}])
-        await save_conversation(5, None, conversation)
+        await save_conversation(1, None, conversation)
 
-        settings = SimpleNamespace(system_prompt='sys', user_profile=None)
-        ctx = mock_ctx(user_id=5, settings=settings)
-        await init_conversation(ctx)
+        # Persist the settings too, so create_agent_context loads them
+        # and applies the system head to the loaded conversation.
+        settings = UserSettings.default()
+        settings.system_prompt = 'sys'
+        settings.user_profile = None
+        await save_settings(1, None, settings)
+
+        store = {}
+        ctx = await _ptb_pair(store, None)
 
         # Persisted id survives; the system head is re-derived from the
         # current settings on top of the loaded history.

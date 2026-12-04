@@ -544,7 +544,7 @@ async def subagent_send_to_parent(ctx: SubagentContext,
 async def restore_subagents(ctx: AgentContext) -> None:
     """Rebuild this thread's subagent records from sqlite, once.
 
-    Called from ``middleware.init_conversation`` after the main
+    Called from ``create_agent_context`` after the main
     conversation is loaded. Idle/failed records come back without their
     payload; running rows reload their conversation and are resumed, so a
     process restart continues the work instead of losing it. Queued mail
