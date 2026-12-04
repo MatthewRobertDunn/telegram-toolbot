@@ -20,7 +20,7 @@ def _ctx():
     # The command middleware runs init_conversation, which restores the
     # thread's records from sqlite on first touch. These tests install
     # their records directly, so mark the thread as already restored.
-    ctx.thread_data.subagents_restored = True
+    ctx.agent_data.subagents_restored = True
     return ctx
 
 
@@ -38,7 +38,7 @@ class TestSubagentListCommand(unittest.IsolatedAsyncioTestCase):
 
     async def test_lists_running_subagent(self):
         ctx = _ctx()
-        ctx.thread_data.subagents = {
+        ctx.agent_data.subagents = {
             'abc123': SubagentRecord(
                 id='abc123', description='Research task',
                 conversation=Conversation(),
@@ -53,7 +53,7 @@ class TestSubagentListCommand(unittest.IsolatedAsyncioTestCase):
 
     async def test_lists_idle_subagent_without_duration(self):
         ctx = _ctx()
-        ctx.thread_data.subagents = {
+        ctx.agent_data.subagents = {
             'abc123': SubagentRecord(
                 id='abc123', description='Research task',
                 status=SubagentStatus.IDLE, parent=ctx),

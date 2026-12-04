@@ -67,7 +67,7 @@ def settings(func):
         if ctx.message_thread_id is None:
             # Unthreaded chat (the 'all' category): the thread shares the
             # template object, so one write persists both.
-            ctx.user_data.settings = ctx.thread_data.settings
+            ctx.user_data.settings = ctx.agent_data.settings
             await save_settings(ctx.user_id, None, ctx.settings)
         else:
             # Threaded chat: persist only this thread's own copy.
@@ -83,14 +83,14 @@ async def init_conversation(ctx: AgentContext):
             await load_settings(ctx.user_id, None)
             or UserSettings.default()
         )
-    if ctx.thread_data.settings is None:
+    if ctx.agent_data.settings is None:
         if ctx.message_thread_id is None:
             # Unthreaded chat: the thread aliases the user's template
             # object in place, so a write through the thread is a write
             # to the template - that is what lets a setting changed
             # without a thread be inherited by every thread created
             # afterwards.
-            ctx.thread_data.settings = ctx.user_data.settings
+            ctx.agent_data.settings = ctx.user_data.settings
         else:
             # Threaded chat: the thread gets its own deep copy of the
             # template, so changes here never leak into the template or
@@ -102,8 +102,8 @@ async def init_conversation(ctx: AgentContext):
                 per_thread = copy.deepcopy(ctx.user_data.settings)
                 await save_settings(
                     ctx.user_id, ctx.message_thread_id, per_thread)
-            ctx.thread_data.settings = per_thread
-    if ctx.thread_data.conversation is None:
+            ctx.agent_data.settings = per_thread
+    if ctx.agent_data.conversation is None:
         logger.info('Initializing conversation for user %d', ctx.user_id)
         ctx.conversation = await load_conversation(
             ctx.user_id, ctx.message_thread_id) or Conversation()

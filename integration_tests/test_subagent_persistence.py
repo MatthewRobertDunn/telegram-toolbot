@@ -90,7 +90,7 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
         # needs no cleanup here: each test uses its own user id, so rows
         # cannot leak between tests, and every inbox operation opens and
         # closes its own connection.
-        for record in list(self.ctx.thread_data.subagents.values()):
+        for record in list(self.ctx.agent_data.subagents.values()):
             if record.task is not None and not record.task.done():
                 record.task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -100,8 +100,8 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
     async def _start(self, prompt: str = TRIVIAL_PROMPT) -> str:
         """Start one trivial subagent and return its id."""
         await subagent_start(self.ctx, "Echo check", prompt)
-        sid = next(iter(self.ctx.thread_data.subagents))
-        record = self.ctx.thread_data.subagents[sid]
+        sid = next(iter(self.ctx.agent_data.subagents))
+        record = self.ctx.agent_data.subagents[sid]
         assert record.task is not None
         await record.task
         return sid
@@ -111,9 +111,9 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
 
     async def _test_run_persists(self):
         result = await subagent_start(self.ctx, "Echo check", TRIVIAL_PROMPT)
-        sid = next(iter(self.ctx.thread_data.subagents))
+        sid = next(iter(self.ctx.agent_data.subagents))
         self.assertIn(sid, result)
-        record = self.ctx.thread_data.subagents[sid]
+        record = self.ctx.agent_data.subagents[sid]
 
         # The initial row lands before the task even exists.
         row = await _row(self.uid, sid)
@@ -142,7 +142,7 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
 
     async def _test_steer_resumes(self):
         sid = await self._start()
-        record = self.ctx.thread_data.subagents[sid]
+        record = self.ctx.agent_data.subagents[sid]
         self.assertIs(record.status, SubagentStatus.IDLE)
 
         prompt = "Reply with the word: resumed. Do not use tools."
@@ -187,7 +187,7 @@ class TestSubagentPersistence(unittest.IsolatedAsyncioTestCase):
 
         await restore_subagents(self.ctx)
 
-        record = self.ctx.thread_data.subagents.get(sid)
+        record = self.ctx.agent_data.subagents.get(sid)
         assert record is not None
         self.assertIs(record.status, SubagentStatus.RUNNING)
         assert record.conversation is not None

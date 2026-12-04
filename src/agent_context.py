@@ -18,12 +18,12 @@ Two levels of access live here:
     lives in PTB's ``context.user_data`` dict
     (see ``create_agent_context``).
 
- ``ThreadData``
-    Per-chat/thread state: the conversation plus all generation and
+ ``AgentData``
+    Per-agent-run state: the conversation plus all generation and
     subagent coordination (queue, tasks, inbox, epoch, wakeup, records).
     Stored in PTB's ``context.user_data`` dict keyed by
-    ``message_thread_id`` (``None`` for unthreaded chats), so each thread
-    gets its own isolated state while sharing the user's ``UserData``.
+    ``message_thread_id`` (``None`` for unthreaded chats), so each agent
+    run gets its own isolated state while sharing the user's ``UserData``.
     One deliberate exception to that isolation: an unthreaded chat's
     ``settings`` aliases the user's template object, so a change made
     without a thread also updates the template every new thread clones.
@@ -52,14 +52,14 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class ThreadData:
-    """Per-chat/thread state: the conversation, its settings and its coordination.
+class AgentData:
+    """Per-agent-run state: the conversation, its settings and its coordination.
 
-    Everything here belongs to one chat/thread, not to the user: the
+    Everything here belongs to one agent run, not to the user: the
     conversation, its own settings copy (cloned from the user's template
     on first touch), the serialized generation machinery (queue, worker
     and tracked task), the main inbox, the epoch guarding against stale
-    wakeups, and the subagent records that report back to this thread
+    wakeups, and the subagent records that report back to this run
     (restored from sqlite on first init).
     """
 
@@ -71,19 +71,19 @@ class ThreadData:
     main_inbox: "SubagentInbox | None" = None
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
-    # One-shot guard: the thread's subagent records are restored from
+    # One-shot guard: the agent run's subagent records are restored from
     # sqlite once, on the first init_conversation.
     subagents_restored: bool = False
 
 
 @dataclass
 class UserData:
-    """Per-user state, shared by every chat/thread of that user.
+    """Per-user state, shared by every agent run of that user.
 
     Only genuinely user-scoped things live here: the settings template
-    that new threads clone on first touch (only changes made in the
+    that new runs clone on first touch (only changes made in the
     unthreaded/'all' category update it), and the sandbox read marks (the sandbox
-    itself is per-user, so a file read in any thread counts everywhere).
+    itself is per-user, so a file read in any run counts everywhere).
     """
 
     settings: "UserSettings | None" = None
@@ -94,8 +94,8 @@ class UserData:
 _USER_DATA_KEY = '__user_data__'
 
 # The key holding the per-thread state map inside PTB's per-user dict:
-# thread id (message_thread_id, None when unthreaded) -> ThreadData.
-_THREADS_KEY = '__threads__'
+# thread id (message_thread_id, None when unthreaded) -> AgentData.
+_AGENT_DATA_KEY = '__threads__'
 
 
 class SubagentContext:
@@ -112,35 +112,37 @@ class SubagentContext:
     """
 
     def __init__(self, *, user_id: int, user_data: UserData,
-                 thread_data: ThreadData) -> None:
+                 conversation: "Conversation | None",
+                 settings: "UserSettings | None") -> None:
         self.user_id = user_id
-        # Per-agent state. For a subagent this is its own UserData (settings
-        # snapshot) plus its own ThreadData (its conversation), never the
-        # parent's.
+        # Per-agent state. For a subagent this is its own UserData (sandbox
+        # read marks) plus its own conversation and settings snapshot, never
+        # the parent's.
         self.user_data = user_data
-        self.thread_data = thread_data
+        self._conversation = conversation
+        self._settings = settings
 
     @property
     def conversation(self) -> "Conversation":
-        assert self.thread_data.conversation is not None
-        return self.thread_data.conversation
+        assert self._conversation is not None
+        return self._conversation
 
     @conversation.setter
     def conversation(self, value: "Conversation") -> None:
-        self.thread_data.conversation = value
+        self._conversation = value
 
     @property
     def settings(self) -> "UserSettings":
-        # Per-thread copy once the thread has been initialised; the
-        # user's template otherwise (keeps stub-built contexts working).
-        if self.thread_data.settings is not None:
-            return self.thread_data.settings
+        # Per-run copy once the run has been initialised; the user's
+        # template otherwise (keeps stub-built contexts working).
+        if self._settings is not None:
+            return self._settings
         assert self.user_data.settings is not None
         return self.user_data.settings
 
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
-        self.thread_data.settings = value
+        self._settings = value
 
 
 class AgentContext(SubagentContext):
@@ -158,12 +160,17 @@ class AgentContext(SubagentContext):
                  user: User,
                  message: Message,
                  user_data: UserData,
-                 thread_data: ThreadData,
+                 agent_data: AgentData,
                  message_thread_id: int | None,
                  command_text: str,
                  command_name: str) -> None:
-        super().__init__(user_id=user.id, user_data=user_data,
-                         thread_data=thread_data)
+        super().__init__(
+            user_id=user.id,
+            user_data=user_data,
+            conversation=agent_data.conversation,
+            settings=agent_data.settings,
+        )
+        self.agent_data = agent_data
         self.update = update
         self.context = context
         self.bot = bot
@@ -174,6 +181,26 @@ class AgentContext(SubagentContext):
         self.command_text = command_text
         self.command_name = command_name
         self.messaging = Messaging(self)
+
+    @property
+    def conversation(self) -> "Conversation":
+        assert self.agent_data.conversation is not None
+        return self.agent_data.conversation
+
+    @conversation.setter
+    def conversation(self, value: "Conversation") -> None:
+        self.agent_data.conversation = value
+
+    @property
+    def settings(self) -> "UserSettings":
+        if self.agent_data.settings is not None:
+            return self.agent_data.settings
+        assert self.user_data.settings is not None
+        return self.user_data.settings
+
+    @settings.setter
+    def settings(self, value: "UserSettings") -> None:
+        self.agent_data.settings = value
 
     @property
     def message_text(self) -> str:
@@ -188,19 +215,19 @@ class AgentContext(SubagentContext):
 
     @property
     def generation_task(self) -> asyncio.Task | None:
-        return self.thread_data.generation_task
+        return self.agent_data.generation_task
 
     @generation_task.setter
     def generation_task(self, value: asyncio.Task | None) -> None:
-        self.thread_data.generation_task = value
+        self.agent_data.generation_task = value
 
     @property
     def generation_worker(self) -> "asyncio.Task | None":
-        return self.thread_data.generation_worker
+        return self.agent_data.generation_worker
 
     @generation_worker.setter
     def generation_worker(self, value: "asyncio.Task | None") -> None:
-        self.thread_data.generation_worker = value
+        self.agent_data.generation_worker = value
 
     @property
     def settings_loaded(self) -> bool:
@@ -242,26 +269,21 @@ class AgentContext(SubagentContext):
         """Build the isolated context a subagent runs against.
 
         The clone deliberately shares no mutable state with the parent:
-        it gets its own ``UserData`` (empty: subagents need no template)
-        plus its own ``ThreadData`` holding the subagent's conversation
-        and a deepcopy of the parent's effective settings. The
-        parent thread's coordination state - inbox, conversation epoch,
-        generation queue, subagents - and its sandbox
-        read marks are not reachable from here (fresh empty set), which is
-        what makes an accidental mutation impossible rather than merely
-        discouraged.
+        it gets its own conversation and a deepcopy of the parent's
+        effective settings. The parent's coordination state - inbox,
+        conversation epoch, generation queue, subagents - and its sandbox
+        read marks are not reachable from here, which is what makes an
+        accidental mutation impossible rather than merely discouraged.
         """
-        effective = self.thread_data.settings
+        effective = self.agent_data.settings
         if effective is None:
             effective = self.user_data.settings
         return SubagentContext(
             user_id=self.user_id,
             user_data=UserData(),
-            thread_data=ThreadData(
-                conversation=conversation,
-                settings=(copy.deepcopy(effective)
-                          if effective is not None else None),
-            ),
+            conversation=conversation,
+            settings=(copy.deepcopy(effective)
+                      if effective is not None else None),
         )
 
     def detached_context(self,
@@ -274,19 +296,16 @@ class AgentContext(SubagentContext):
         streams to the user and its tools act for the same user. What it does
         *not* share is the thread's coordination state - the generation
         queue, inbox, epoch and subagent records all live on a fresh
-        ``ThreadData`` - so a nested run cannot deadlock or corrupt them.
+        ``AgentData`` - so a nested run cannot deadlock or corrupt them.
 
         The clone's own conversation is the one it was given (a fresh session
         id becomes this run's ``x-opencode-session``), and its settings are a
-        copy of this thread's effective settings: ``SubagentContext.settings``
-        resolves ``thread_data.settings`` first, so leaving it ``None`` would
-        silently fall back to the user template instead of the threaded
-        chat's own settings.
+        copy of this agent run's effective settings.
         """
-        thread_data = ThreadData(
+        agent_data = AgentData(
             conversation=conversation,
-            settings=(copy.deepcopy(self.thread_data.settings)
-                      if self.thread_data.settings is not None else None),
+            settings=(copy.deepcopy(self.agent_data.settings)
+                      if self.agent_data.settings is not None else None),
         )
         return AgentContext(
             update=self.update,
@@ -296,7 +315,7 @@ class AgentContext(SubagentContext):
             user=self.user,
             message=self.message,
             user_data=self.user_data,
-            thread_data=thread_data,
+            agent_data=agent_data,
             message_thread_id=self.message_thread_id,
             command_text=self.command_text,
             command_name=self.command_name,
@@ -305,29 +324,29 @@ class AgentContext(SubagentContext):
 
 def _ensure_user_data(user_data_dict: dict) -> tuple[UserData, dict]:
     """Fetch (or lazily create) this user's state inside PTB's per-user
-    dict: the ``UserData`` itself plus the thread-keyed map of
-    ``ThreadData``. PTB hands us a plain dict, so missing entries are
+    dict: the ``UserData`` itself plus the agent-data-keyed map of
+    ``AgentData``. PTB hands us a plain dict, so missing entries are
     normal on a user's first update.
     """
     user_data = user_data_dict.get(_USER_DATA_KEY)
     if not isinstance(user_data, UserData):
         user_data = UserData()
         user_data_dict[_USER_DATA_KEY] = user_data
-    threads = user_data_dict.get(_THREADS_KEY)
-    if not isinstance(threads, dict):
-        threads = {}
-        user_data_dict[_THREADS_KEY] = threads
-    return user_data, threads
+    agent_data_map = user_data_dict.get(_AGENT_DATA_KEY)
+    if not isinstance(agent_data_map, dict):
+        agent_data_map = {}
+        user_data_dict[_AGENT_DATA_KEY] = agent_data_map
+    return user_data, agent_data_map
 
 
-def _thread_data_for(threads: dict, thread_id: int | None) -> ThreadData:
-    """Fetch (or lazily create) the state of one chat/thread. Unthreaded
-    chats have no thread id, so they share the None thread."""
-    thread_data = threads.get(thread_id)
-    if not isinstance(thread_data, ThreadData):
-        thread_data = ThreadData()
-        threads[thread_id] = thread_data
-    return thread_data
+def _agent_data_for(agent_data_map: dict, thread_id: int | None) -> AgentData:
+    """Fetch (or lazily create) the state of one agent run. Unthreaded
+    chats have no thread id, so they share the None entry."""
+    agent_data = agent_data_map.get(thread_id)
+    if not isinstance(agent_data, AgentData):
+        agent_data = AgentData()
+        agent_data_map[thread_id] = agent_data
+    return agent_data
 
 
 def _parse_command_text(text: str) -> str:
@@ -365,10 +384,10 @@ def create_agent_context(
     assert message is not None
     user_data_dict = context.user_data
     assert user_data_dict is not None
-    user_data, threads = _ensure_user_data(user_data_dict)
+    user_data, agent_data_map = _ensure_user_data(user_data_dict)
     effective = update.effective_message
     thread_id = getattr(effective, 'message_thread_id', None)
-    thread_data = _thread_data_for(threads, thread_id)
+    agent_data = _agent_data_for(agent_data_map, thread_id)
     text = message.text or message.caption or ''
     return AgentContext(
         update=update,
@@ -378,7 +397,7 @@ def create_agent_context(
         user=user,
         message=message,
         user_data=user_data,
-        thread_data=thread_data,
+        agent_data=agent_data,
         message_thread_id=thread_id,
         command_text=_parse_command_text(text),
         command_name=_parse_command_name(text),

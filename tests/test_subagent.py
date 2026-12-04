@@ -467,7 +467,7 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
                                            return_value=[])), \
             store_patch:
             started = await subagent_start(ctx, 'Task', 'Do it')
-            sid = next(iter(ctx.thread_data.subagents))
+            sid = next(iter(ctx.agent_data.subagents))
             self.assertIn(sid, started)
             # The initial row lands before the task exists.
             self.assertEqual(store.save_conversation.call_args.kwargs['status'],
@@ -477,9 +477,9 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
             self.assertIn(sid, listed)
             self.assertIn('Task', listed)
 
-            record = ctx.thread_data.subagents[sid]
+            record = ctx.agent_data.subagents[sid]
             self.assertIs(get_main_inbox(ctx),
-                          ctx.thread_data.main_inbox)
+                          ctx.agent_data.main_inbox)
 
             # Let the task start (it is the task's own cleanup, not the
             # stop, that finishes the record).
@@ -512,7 +512,7 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
         for bad in ('', '   '):
             result = await subagent_start(ctx, bad, 'Do it')
             self.assertIn('Error', result)
-        self.assertEqual(ctx.thread_data.subagents, {})
+        self.assertEqual(ctx.agent_data.subagents, {})
 
     async def test_send_to_parent_queues_for_main(self):
         parent = _ctx()
@@ -551,10 +551,10 @@ class TestManager(unittest.IsolatedAsyncioTestCase):
             store_patch:
             await subagent_start(ctx, 'A', 'x')
             await subagent_start(ctx, 'B', 'y')
-            self.assertEqual(len(ctx.thread_data.subagents), 2)
-            records = list(ctx.thread_data.subagents.values())
+            self.assertEqual(len(ctx.agent_data.subagents), 2)
+            records = list(ctx.agent_data.subagents.values())
             task = cancel_all_subagents(ctx)
-            self.assertEqual(ctx.thread_data.subagents, {})
+            self.assertEqual(ctx.agent_data.subagents, {})
             if task is not None:
                 await task
             for record in records:
@@ -587,7 +587,7 @@ class TestSubagentStartModel(unittest.IsolatedAsyncioTestCase):
                                        unittest.mock.AsyncMock()), \
             store_patch:
             await subagent_start(ctx, 'Task', 'Do it', **kwargs)
-            record = next(iter(ctx.thread_data.subagents.values()))
+            record = next(iter(ctx.agent_data.subagents.values()))
             assert record.task is not None
             await record.task
         # The same model is persisted for a later resume.
@@ -799,7 +799,7 @@ class TestParentWakeup(unittest.IsolatedAsyncioTestCase):
             id='abc', description='Job', parent=ctx,
             inbox=SubagentInbox(address(ctx.user_id, None, 'abc')))
         record.finish(SubagentStatus.FAILED)
-        ctx.thread_data.subagents['abc'] = record
+        ctx.agent_data.subagents['abc'] = record
         with unittest.mock.patch.object(
                 subagent_mod, 'ensure_parent_wakeup') as wake:
             result = await subagent_steer(ctx, 'abc', 'too late')
@@ -865,8 +865,8 @@ class TestSubagentLimits(unittest.IsolatedAsyncioTestCase):
             denied = await subagent_start(ctx, 'T', 'one too many')
             self.assertIn('too many', denied)
             self.assertEqual(
-                len(ctx.thread_data.subagents), MAX_SUBAGENTS)
-            records = list(ctx.thread_data.subagents.values())
+                len(ctx.agent_data.subagents), MAX_SUBAGENTS)
+            records = list(ctx.agent_data.subagents.values())
             purge = cancel_all_subagents(ctx)
             if purge is not None:
                 await purge
@@ -922,7 +922,7 @@ class TestSubagentLimits(unittest.IsolatedAsyncioTestCase):
                                            return_value=[])) as send, \
             store_patch:
             await subagent_start(ctx, 'Label', 'Task')
-            record = next(iter(ctx.thread_data.subagents.values()))
+            record = next(iter(ctx.agent_data.subagents.values()))
             assert record.task is not None
             await record.task
         self.assertEqual(record.status, 'failed')
@@ -955,7 +955,7 @@ class TestSubagentListDurations(unittest.IsolatedAsyncioTestCase):
             id='abc123', description='Research',
             conversation=Conversation(), parent=ctx,
             started_at=time.monotonic() - 83)
-        ctx.thread_data.subagents = {'abc123': rec}
+        ctx.agent_data.subagents = {'abc123': rec}
         text = await subagent_list(ctx)
         self.assertIn('abc123', text)
         self.assertIn('running 1m23s', text)
@@ -969,7 +969,7 @@ class TestSubagentListDurations(unittest.IsolatedAsyncioTestCase):
         rec.finish(SubagentStatus.IDLE)
         # Pin the end so the assertion is deterministic.
         rec.ended_at = rec.started_at + 125
-        ctx.thread_data.subagents = {'abc123': rec}
+        ctx.agent_data.subagents = {'abc123': rec}
         text = await subagent_list(ctx)
         self.assertIn('[idle]', text)
         self.assertNotIn('2m05s', text)
@@ -983,7 +983,7 @@ class TestSubagentListDurations(unittest.IsolatedAsyncioTestCase):
             started_at=time.monotonic() - 125)
         rec.finish(SubagentStatus.FAILED)
         rec.ended_at = rec.started_at + 125
-        ctx.thread_data.subagents = {'dead01': rec}
+        ctx.agent_data.subagents = {'dead01': rec}
         text = await subagent_list(ctx)
         self.assertIn('[failed]', text)
         self.assertNotIn('2m05s', text)
@@ -1182,7 +1182,7 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
         record.started_at = 0.0
         record.ended_at = 5.0
         record.notified = True
-        ctx.thread_data.subagents = {'abc': record}
+        ctx.agent_data.subagents = {'abc': record}
         reloaded = Conversation([{'role': 'user', 'content': 'go'}])
         ran: dict = {}
 
@@ -1221,7 +1221,7 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
                                 status=SubagentStatus.IDLE,
                                 inbox=SubagentInbox(
                                     address(ctx.user_id, None, 'abc')))
-        ctx.thread_data.subagents = {'abc': record}
+        ctx.agent_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
 
         async def fake_run(parent, rec, model):
@@ -1241,7 +1241,7 @@ class TestSteerResume(unittest.IsolatedAsyncioTestCase):
                                 status=SubagentStatus.IDLE,
                                 inbox=SubagentInbox(
                                     address(ctx.user_id, None, 'abc')))
-        ctx.thread_data.subagents = {'abc': record}
+        ctx.agent_data.subagents = {'abc': record}
         store_patch, store = _fake_store()
         with store_patch, unittest.mock.patch.object(
                 subagent_mod, '_run_subagent',
@@ -1345,7 +1345,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
                                         fake_run):
             await restore_subagents(ctx)
 
-        subs = ctx.thread_data.subagents
+        subs = ctx.agent_data.subagents
         self.assertEqual(set(subs), {'run1', 'idle1'})
         running = subs['run1']
         idle = subs['idle1']
@@ -1378,7 +1378,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
                             result='main note'))
         await restore_subagents(ctx)
 
-        record = ctx.thread_data.subagents['idle1']
+        record = ctx.agent_data.subagents['idle1']
         assert record.inbox is not None
         note = await record.inbox.dequeue()
         assert note is not None
@@ -1398,7 +1398,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
         with store_patch:
             await restore_subagents(ctx)
             await restore_subagents(ctx)
-        self.assertTrue(ctx.thread_data.subagents_restored)
+        self.assertTrue(ctx.agent_data.subagents_restored)
         store.load_subagent_rows.assert_awaited_once()
 
     async def test_failed_restore_resets_the_guard(self):
@@ -1408,7 +1408,7 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
         with store_patch:
             with self.assertRaises(RuntimeError):
                 await restore_subagents(ctx)
-        self.assertFalse(ctx.thread_data.subagents_restored)
+        self.assertFalse(ctx.agent_data.subagents_restored)
 
 
 class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
@@ -1418,7 +1418,7 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
         record = SubagentRecord(id='abc', description='Job', parent=ctx)
         task = asyncio.create_task(asyncio.sleep(60))
         record.task = task
-        ctx.thread_data.subagents = {'abc': record}
+        ctx.agent_data.subagents = {'abc': record}
         inbox = get_main_inbox(ctx)
         await inbox.send(SubagentMessage(
             id='abc', state=SubagentStatus.IDLE, description='T',
@@ -1427,7 +1427,7 @@ class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
         with store_patch:
             purge = cancel_all_subagents(ctx)
             self.assertTrue(record.notified)
-            self.assertEqual(ctx.thread_data.subagents, {})
+            self.assertEqual(ctx.agent_data.subagents, {})
             if purge is not None:
                 await purge
             with self.assertRaises(asyncio.CancelledError):

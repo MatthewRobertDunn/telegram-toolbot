@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from typing import Any
-from agent_context import AgentContext, ThreadData, UserData
+from agent_context import AgentContext, AgentData, UserData
 
 
 async def download_as_bytearray(*args, **kwargs):
@@ -109,7 +109,7 @@ def create_mock_context(
         user=message.from_user,
         message=message,  # type: ignore[arg-type]
         user_data=UserData(),
-        thread_data=ThreadData(),
+        agent_data=AgentData(),
         message_thread_id=message_thread_id,
         command_text=command_text,
         command_name=command_name,
