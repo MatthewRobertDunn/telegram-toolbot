@@ -142,16 +142,25 @@ class Conversation:
 
     def add_thinking(self,
                      telegram_message_ids: int | list[int] | None = None
-                     ) -> ConversationMessage:
+                     ) -> None:
         """Append a kept thinking block: an assistant message tagged
         THINKING, carrying the Telegram collapsible ids. Content is always
         empty - reasoning is display-only on Telegram, never stored - and
         never sent to the endpoint (see to_openai()). No uuid is needed -
-        like tool calls, identity comes from position, not an id."""
+        like tool calls, identity comes from position, not an id.
+
+        The ids are attached inside this call (unlike add_assistant, which
+        returns the message for the caller to attach ids to), so there is
+        nothing to hand back. A thinking block carries nothing but its
+        Telegram ids - the reasoning text itself is never stored - so there
+        is nothing to record without them: this no-ops on empty/None ids
+        rather than leaving an empty shell behind.
+        """
+        if not telegram_message_ids:
+            return
         message = self.add('assistant', '')
         message.add_telegram_message_id(telegram_message_ids)
         message.message_type = ConversationMessageType.THINKING
-        return message
 
     def add_tool(self, content, tool_call_id: str) -> dict:
         """A tool result message answering the tool call with that id."""

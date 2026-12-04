@@ -49,8 +49,8 @@ class TestMessageToText(unittest.TestCase):
 
     def test_thinking_blocks_are_left_out(self):
         conversation = Conversation()
-        thinking = conversation.add_thinking()
-        self.assertEqual(message_to_text(thinking), '')
+        conversation.add_thinking(telegram_message_ids=[1])
+        self.assertEqual(message_to_text(conversation.messages[-1]), '')
 
 
 if __name__ == '__main__':

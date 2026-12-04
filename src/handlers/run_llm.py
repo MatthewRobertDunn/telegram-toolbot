@@ -351,11 +351,10 @@ async def run_llm(ctx: AgentContext,
 
         # The presenter decides whether thinking is user-facing (it is for
         # the main loop, not for compaction's summary or impersonation
-        # clone); only attach a history block when something was actually
-        # posted, so silent runs leave no trailing thinking behind.
+        # clone); add_thinking no-ops when nothing was posted, so silent
+        # runs leave no trailing thinking behind.
         ids = await presenter.thinking(message.reasoning_content)
-        if ids:
-            cfg.conversation.add_thinking(telegram_message_ids=ids)
+        cfg.conversation.add_thinking(telegram_message_ids=ids)
         if not message.tool_calls or not cfg.offer_tools:
             if message.tool_calls:
                 logger.warning('model returned tool calls while tools are '
