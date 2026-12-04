@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from typing import Any
-from chat_update_context import AgentContext, ThreadData, UserData
+from agent_context import AgentContext, ThreadData, UserData
 
 
 async def download_as_bytearray(*args, **kwargs):

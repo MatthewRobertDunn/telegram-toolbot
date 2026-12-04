@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import persistence.settings_store as settings_store
 from persistence.settings_store import load_settings, save_settings
 from persistence.settings_store import SettingsStore
-from chat_update_context import create_chat_update_context
+from agent_context import create_agent_context
 from handlers import middleware
 from mock_context import mock_ctx
 from user_settings import UserSettings
@@ -51,7 +51,7 @@ def _ptb_pair(store: dict, thread_id):
     update = SimpleNamespace(effective_chat=chat, effective_user=user,
                              message=message, effective_message=message)
     context = SimpleNamespace(user_data=store, bot=None, bot_data={})
-    return create_chat_update_context(update, context)  # type: ignore[arg-type]
+    return create_agent_context(update, context)  # type: ignore[arg-type]
 
 
 class _TempDbTest(unittest.IsolatedAsyncioTestCase):

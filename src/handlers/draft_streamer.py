@@ -4,7 +4,7 @@ import random
 from typing import Protocol
 
 import config
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from telegram.constants import ChatType
 from telegram.error import RetryAfter, TelegramError
 

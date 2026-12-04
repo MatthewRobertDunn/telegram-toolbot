@@ -147,7 +147,7 @@ class SandboxStartError(SandboxError):
 class ReadMarkHolder(Protocol):
     """The per-user object the sandbox tools hang read marks on.
 
-    chat_update_context.UserData satisfies this structurally; the protocol
+    agent_context.UserData satisfies this structurally; the protocol
     keeps sandbox.py from importing the chat layer.
     """
 

@@ -3,7 +3,7 @@
 import posixpath
 import shlex
 
-from chat_update_context import SubagentContext
+from agent_context import SubagentContext
 from sandbox import manager
 from tool_registry import BOTH, agent_tool
 

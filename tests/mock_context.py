@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from chat_update_context import (AgentContext, ThreadData, UserData)
+from agent_context import (AgentContext, ThreadData, UserData)
 from conversation import Conversation
 
 

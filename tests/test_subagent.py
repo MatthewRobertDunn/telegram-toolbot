@@ -17,7 +17,7 @@ from handlers.presenter import NullPresenter, TelegramPresenter
 from agent_inbox import (SubagentInbox, SubagentMessage, SubagentStatus,
                           address, bump_conversation_epoch, clear_main_inbox,
                           get_main_inbox)
-from chat_update_context import (SubagentContext,
+from agent_context import (SubagentContext,
                                  AgentContext)
 from conversation import Conversation, ConversationMessageType
 from messaging import Messaging

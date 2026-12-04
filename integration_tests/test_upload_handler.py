@@ -7,7 +7,7 @@ import bootstrap  # noqa: F401 — path setup, env, logging, DB reset
 from bootstrap import next_uid, requires_docker
 from mocks import RecordingBot
 
-from chat_update_context import AgentContext, ThreadData, UserData
+from agent_context import AgentContext, ThreadData, UserData
 from handlers.upload_handler import upload_handler
 from sandbox import manager
 

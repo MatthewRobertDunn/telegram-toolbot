@@ -12,7 +12,7 @@ import posixpath
 import shlex
 from dataclasses import dataclass
 
-from chat_update_context import SubagentContext, AgentContext
+from agent_context import SubagentContext, AgentContext
 from sandbox import manager
 from tool_registry import SUBAGENT, agent_tool
 from tool_result import ImageAttachment, ToolCallResult

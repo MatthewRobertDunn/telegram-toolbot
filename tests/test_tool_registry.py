@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import tool_registry
 import tool_registration
 from tool_registration import register_tools
-from chat_update_context import SubagentContext, AgentContext
+from agent_context import SubagentContext, AgentContext
 from tool_registry import (BOTH, PARENT, SUBAGENT, ToolRegistry, agent_tool,
                            all_tools, definitions_for, tools_for)
 import tool_registration

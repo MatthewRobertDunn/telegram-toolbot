@@ -16,7 +16,7 @@ Two levels of access live here:
  ``UserData``
     Per-user state: settings and sandbox read marks. A single instance
     lives in PTB's ``context.user_data`` dict
-    (see ``create_chat_update_context``).
+    (see ``create_agent_context``).
 
  ``ThreadData``
     Per-chat/thread state: the conversation plus all generation and
@@ -162,7 +162,7 @@ class SubagentContext:
 class AgentContext(SubagentContext):
     """The interactive per-update context: the chat plus a Messaging handle.
 
-    Built for each Telegram update (see ``create_chat_update_context``).
+    Built for each Telegram update (see ``create_agent_context``).
     Subagents never receive one; they receive the silent context returned
     by ``new_subagent_context``.
     """
@@ -369,7 +369,7 @@ def _parse_command_name(text: str) -> str:
     return token.partition('@')[0].lower()
 
 
-def create_chat_update_context(
+def create_agent_context(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> AgentContext:
@@ -406,7 +406,7 @@ def callback_adapter(func):
 
     @functools.wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        ctx = create_chat_update_context(update, context)
+        ctx = create_agent_context(update, context)
         return await func(ctx)
 
     return wrapper

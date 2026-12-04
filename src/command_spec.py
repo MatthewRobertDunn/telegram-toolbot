@@ -1,7 +1,7 @@
 """The command vocabulary shared by the table and the handlers.
 
 This module is deliberately dependency-free: it imports nothing from
-``commands``, ``handlers`` or ``chat_update_context``. It is the bottom of
+``commands``, ``handlers`` or ``agent_context``. It is the bottom of
 the import graph so the command table can be built on top without a
 cycle.
 

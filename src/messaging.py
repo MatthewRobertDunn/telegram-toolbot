@@ -17,7 +17,7 @@ from telegram.helpers import escape_markdown
 import html
 
 if TYPE_CHECKING:
-    from chat_update_context import AgentContext
+    from agent_context import AgentContext
 
 logger = logging.getLogger(__name__)
 MAX_MSG_LEN = 4000

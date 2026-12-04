@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from async_utils import atomic_call
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from command_registry import command
 from command_spec import usage_line
 from compaction import DEFAULT_KEEP_TOKENS, CompactionError, compact_context

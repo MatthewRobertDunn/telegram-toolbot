@@ -3,7 +3,7 @@ import copy
 import functools
 import logging
 
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from persistence.conversation_store import load_conversation
 from persistence.settings_store import load_settings, save_settings
 from conversation import Conversation

@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from chat_update_context import SubagentContext
+from agent_context import SubagentContext
 from tool_registry import BOTH, agent_tool
 
 logger = logging.getLogger(__name__)

@@ -32,7 +32,7 @@ from typing import Any
 
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from conversation import Conversation
 from persistence import conversation_store
 from tool_registry import PARENT, surface_for

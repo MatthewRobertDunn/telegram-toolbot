@@ -21,7 +21,7 @@ split_for_compaction for the size checks).
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from conversation import Conversation
 from handlers.presenter import TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,

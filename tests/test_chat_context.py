@@ -15,10 +15,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from agent_inbox import SubagentInbox
-from chat_update_context import (SubagentContext,
+from agent_context import (SubagentContext,
                                  AgentContext,
                                  ThreadData,
-                                 create_chat_update_context)
+                                 create_agent_context)
 from conversation import Conversation
 from mock_context import mock_ctx
 
@@ -48,7 +48,7 @@ def _ptb_pair(store: dict, thread_id) -> AgentContext:
     update = SimpleNamespace(effective_chat=chat, effective_user=user,
                              message=message, effective_message=message)
     context = SimpleNamespace(user_data=store, bot=None, bot_data={})
-    return create_chat_update_context(update, context)  # type: ignore[arg-type]
+    return create_agent_context(update, context)  # type: ignore[arg-type]
 
 
 class TestContextHierarchy(unittest.TestCase):

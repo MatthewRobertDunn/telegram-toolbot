@@ -8,7 +8,7 @@ To enable: add 'tools.status_tool' to TOOL_MODULES and call
 status_tool.declare() from load_tools().
 """
 
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 
 _DESCRIPTION = ("Show a progress message during long tool runs (web search, "
                 "python, etc.). Not for normal messages.")

@@ -6,7 +6,7 @@ import shlex
 from collections.abc import Mapping
 from typing import Any
 
-from chat_update_context import SubagentContext
+from agent_context import SubagentContext
 from sandbox import manager
 
 WORKSPACE_ROOT = "/workspace"

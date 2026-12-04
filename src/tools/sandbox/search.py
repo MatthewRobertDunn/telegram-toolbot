@@ -1,6 +1,6 @@
 """Finding files and content in the sandbox."""
 
-from chat_update_context import SubagentContext
+from agent_context import SubagentContext
 from tool_registry import BOTH, agent_tool
 
 from .common import _resolve_path, _run_helper

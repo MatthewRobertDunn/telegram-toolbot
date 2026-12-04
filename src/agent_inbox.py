@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from chat_update_context import AgentContext
+    from agent_context import AgentContext
 
 #: Sender id used for parent-originated inbox mail (steers into a
 #: subagent's inbox, parent notes back into its own).

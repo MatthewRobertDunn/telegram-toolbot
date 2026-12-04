@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
                          SubagentStatus, address, clear_main_inbox,
                          conversation_epoch, get_main_inbox)
-from chat_update_context import SubagentContext, AgentContext
+from agent_context import SubagentContext, AgentContext
 from conversation import Conversation
 from handlers.presenter import NullPresenter
 from handlers.run_llm import run_llm

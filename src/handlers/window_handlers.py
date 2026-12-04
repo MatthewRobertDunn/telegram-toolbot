@@ -2,7 +2,7 @@ import random
 
 from telegram.error import TelegramError
 
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from command_registry import command
 from words import WORDS
 

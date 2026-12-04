@@ -26,7 +26,7 @@ from collections.abc import Awaitable
 from typing import Protocol, runtime_checkable
 
 from agent_inbox import (PARENT_ID, RUN_END_STATES, SubagentMessage)
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from .draft_streamer import DraftSink, DraftStreamer, NullDraftSink
 
 

@@ -3,7 +3,7 @@ import os
 import time
 from typing import Any
 
-from chat_update_context import AgentContext
+from agent_context import AgentContext
 from handlers.middleware import handler
 from handlers.generation_queue import submit_generation
 from sandbox import manager

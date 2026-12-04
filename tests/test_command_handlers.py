@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import handlers.command_handlers as command_handlers
 import handlers.conversation_handlers as conversation_handlers
 import handlers.memory_handlers as memory_handlers
-from chat_update_context import create_chat_update_context
+from agent_context import create_agent_context
 from command_registry import CommandRegistry
 from command_spec import usage_line
 from commands import COMMANDS, bot_commands, lookup_command, register_commands
@@ -224,7 +224,7 @@ class CommandParsingTest(unittest.TestCase):
         update = SimpleNamespace(effective_chat=chat, effective_user=user,
                                  message=message, effective_message=message)
         context = SimpleNamespace(user_data={}, bot=bot, bot_data={})
-        return create_chat_update_context(update, context)  # type: ignore[arg-type]
+        return create_agent_context(update, context)  # type: ignore[arg-type]
 
     def test_mixed_case_invocations_parse_to_their_rows(self):
         # PTB matches command tokens lowercased, so these all dispatch:

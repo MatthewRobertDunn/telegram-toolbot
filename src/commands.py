@@ -18,7 +18,7 @@ aliases, non-empty help, callable callbacks, ``/continue`` aliasing
 ``/retry``, usage matching the handler modules' constants) so the menu can
 never drift from what is registered.
 
-Parsing lives with the per-update context (``chat_update_context``), whose
+Parsing lives with the per-update context (``agent_context``), whose
 factory is the parsers' only consumer; ``usage_line`` and the ``Command``
 row type live in the dependency-free ``command_spec``.
 """
@@ -28,7 +28,7 @@ import importlib
 from telegram import BotCommand
 from telegram.ext import Application, CommandHandler
 
-from chat_update_context import callback_adapter
+from agent_context import callback_adapter
 from command_registry import registry
 from command_spec import Command
 

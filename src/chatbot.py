@@ -4,7 +4,7 @@ import sys
 import config
 import http_client
 from telegram.ext import Application, ApplicationBuilder, MessageHandler, filters
-from chat_update_context import callback_adapter
+from agent_context import callback_adapter
 from commands import bot_commands, register_commands
 from persistence.memory_store import create_memory_store
 from persistence.settings_store import create_settings_store

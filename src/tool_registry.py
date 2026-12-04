@@ -38,7 +38,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Callable, TypeVar
 
-from chat_update_context import SubagentContext, AgentContext
+from agent_context import SubagentContext, AgentContext
 
 PARENT = 'parent'
 BOTH = 'both'

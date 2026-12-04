@@ -9,7 +9,7 @@ import config
 from agent_inbox import SubagentInbox, SubagentMessage
 from async_utils import atomic, atomic_call
 from tool_registry import ToolSurface
-from chat_update_context import SubagentContext
+from agent_context import SubagentContext
 from conversation import Conversation, ConversationMessage
 from user_settings import UserSettings
 from .draft_streamer import DraftSink
