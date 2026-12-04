@@ -212,6 +212,11 @@ class AgentContext(SubagentContext):
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
         self._agent_data.settings = value
+        # Unthreaded ('all' category) runs share the template object, so a
+        # command that swaps the settings object (e.g. /settings_reset) must
+        # re-point the template too, or later runs read a stale object.
+        if self.message_thread_id is None:
+            self.user_data.settings = value
 
     @property
     def message_text(self) -> str:

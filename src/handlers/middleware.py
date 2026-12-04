@@ -51,20 +51,18 @@ def handler(func):
 def settings(func):
     """Persist the user's settings after the command changed them.
 
-    Unthreaded chats share the template object (one write persists both);
-    threaded chats persist only this thread's own copy.
+    Unthreaded ('all' category) runs write the shared template row;
+    threaded chats persist only their own row. The shared-template
+    invariant itself is maintained by the ``AgentContext.settings``
+    setter.
     """
 
     @functools.wraps(func)
     async def wrapper(ctx: AgentContext):
         result = await func(ctx)
         if ctx.message_thread_id is None:
-            # Unthreaded chat (the 'all' category): the thread shares the
-            # template object, so one write persists both.
-            ctx.user_data.settings = ctx.settings
             await save_settings(ctx.user_id, None, ctx.settings)
         else:
-            # Threaded chat: persist only this thread's own copy.
             await save_settings(
                 ctx.user_id, ctx.message_thread_id, ctx.settings)
         return result
