@@ -203,12 +203,10 @@ class SettingsDecoratorTest(_TempDbTest):
 
 
 class SettingsAliasingFlagTest(_TempDbTest):
-    """The two settings-aliasing decisions, pinned by the ThreadData flag.
+    """The two settings-aliasing decisions, pinned by object identity.
 
     Unthreaded chats share the template object (writes go to both);
-    threaded chats own a deep copy. ``settings_is_template`` names which
-    one a thread is in, so the aliasing is visible state, not an
-    undocumented identity accident.
+    threaded chats own a deep copy.
     """
 
     async def test_aliasing_follows_the_thread_category(self):
@@ -219,8 +217,6 @@ class SettingsAliasingFlagTest(_TempDbTest):
             with self.subTest(thread_id=thread_id):
                 ctx = _ptb_pair({}, thread_id)
                 await middleware.init_conversation(ctx)
-                self.assertIs(ctx.thread_data.settings_is_template,
-                              is_template)
                 if is_template:
                     self.assertIs(ctx.thread_data.settings,
                                   ctx.user_data.settings)
@@ -230,8 +226,8 @@ class SettingsAliasingFlagTest(_TempDbTest):
 
     async def test_swap_preserves_the_aliasing_flag(self):
         """/settings_reset-style swap: the command replaces the object
-        through ctx.settings (flag False mid-command), then the settings
-        decorator re-applies the category's aliasing decision."""
+        through ctx.settings, then the settings decorator re-applies the
+        category's aliasing decision."""
         for thread_id, is_template in ((None, True), (2, False)):
             with self.subTest(thread_id=thread_id):
                 ctx = _ptb_pair({}, thread_id)
@@ -244,8 +240,6 @@ class SettingsAliasingFlagTest(_TempDbTest):
                 with mock.patch.object(middleware, 'save_settings',
                                        mock.AsyncMock()):
                     await _swap(ctx)
-                self.assertIs(ctx.thread_data.settings_is_template,
-                              is_template)
                 if is_template:
                     self.assertIs(ctx.thread_data.settings,
                                   ctx.user_data.settings)

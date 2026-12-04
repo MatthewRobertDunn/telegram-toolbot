@@ -25,9 +25,8 @@ Two levels of access live here:
     ``message_thread_id`` (``None`` for unthreaded chats), so each thread
     gets its own isolated state while sharing the user's ``UserData``.
     One deliberate exception to that isolation: an unthreaded chat's
-    ``settings`` aliases the user's template object (see
-    ``ThreadData.settings_is_template``), so a change made without a
-    thread also updates the template every new thread clones.
+    ``settings`` aliases the user's template object, so a change made
+    without a thread also updates the template every new thread clones.
 
 Subagents are given a ``SubagentContext`` built by
 ``AgentContext.new_subagent_context``; see that method for the state
@@ -66,14 +65,6 @@ class ThreadData:
 
     conversation: Conversation | None = None
     settings: "UserSettings | None" = None
-    # Names the settings aliasing: True when ``settings`` is not the
-    # thread's own object but the user's template shared in place - the
-    # unthreaded/'all' category, where a write through the thread must
-    # also be a write to the template (``middleware.init_conversation``
-    # sets it; the SubagentContext.settings setter keeps it true after a
-    # command replaces the object). Threaded chats own a deep copy instead
-    # and always run with False, so their changes stay local.
-    settings_is_template: bool = False
     generation_task: asyncio.Task | None = None
     generation_worker: asyncio.Task | None = None
     generation_queue: asyncio.Queue | None = None
@@ -150,13 +141,6 @@ class SubagentContext:
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
         self.thread_data.settings = value
-        # The aliasing flag is a fact about object identity, so it is
-        # maintained here rather than only at init: a command that swaps
-        # the object in (e.g. /settings_reset) changes whether the thread
-        # shares the template, even mid-command (the unthreaded branch of
-        # the settings decorator then re-shares the new object).
-        self.thread_data.settings_is_template = (
-            value is not None and value is self.user_data.settings)
 
 
 class AgentContext(SubagentContext):

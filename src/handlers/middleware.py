@@ -57,8 +57,8 @@ def handler(func):
 def settings(func):
     """Persist the user's settings after the command changed them.
 
-    ``ThreadData.settings_is_template`` decides where the write lands; see
-    init_conversation.
+    Unthreaded chats share the template object (one write persists both);
+    threaded chats persist only this thread's own copy.
     """
 
     @functools.wraps(func)
@@ -68,7 +68,6 @@ def settings(func):
             # Unthreaded chat (the 'all' category): the thread shares the
             # template object, so one write persists both.
             ctx.user_data.settings = ctx.thread_data.settings
-            ctx.thread_data.settings_is_template = True
             await save_settings(ctx.user_id, None, ctx.settings)
         else:
             # Threaded chat: persist only this thread's own copy.
@@ -87,16 +86,15 @@ async def init_conversation(ctx: AgentContext):
     if ctx.thread_data.settings is None:
         if ctx.message_thread_id is None:
             # Unthreaded chat: the thread aliases the user's template
-            # object in place (ThreadData.settings_is_template), so a
-            # write through the thread is a write to the template - that
-            # is what lets a setting changed without a thread be inherited
-            # by every thread created afterwards.
+            # object in place, so a write through the thread is a write
+            # to the template - that is what lets a setting changed
+            # without a thread be inherited by every thread created
+            # afterwards.
             ctx.thread_data.settings = ctx.user_data.settings
-            ctx.thread_data.settings_is_template = True
         else:
             # Threaded chat: the thread gets its own deep copy of the
-            # template (settings_is_template stays False), so changes
-            # here never leak into the template or other threads.
+            # template, so changes here never leak into the template or
+            # other threads.
             per_thread = await load_settings(
                 ctx.user_id, ctx.message_thread_id)
             if per_thread is None:
