@@ -13,9 +13,13 @@ tokens (token_count over message_to_text lines); the raw message estimates
 (tokens.estimate_conversation_tokens) are only for the before/after
 report. Images are dropped everywhere and replaced by placeholder text.
 
-The logic is deliberately independent of command handling so compaction can
-later run automatically once the context grows past a threshold (see
-split_for_compaction for the size checks).
+The split and checkpoint logic is deliberately independent of command
+handling so compaction can also run automatically once the context grows
+past a threshold (see split_for_compaction for the size checks).
+``run_compaction`` is the reporting wrapper every trigger shares - the
+/compact command runs it as a queued unit of work, and a future automatic
+compaction calls it directly - while argument parsing and queueing stay
+in the command handler (handlers.conversation_handlers).
 """
 
 from collections.abc import Awaitable, Callable
@@ -296,3 +300,30 @@ async def _run_compaction(
         summary=summary,
         tokens_before=split.tokens_before,
         tokens_after=estimate_conversation_tokens(ctx.conversation))
+
+
+async def run_compaction(ctx: AgentContext,
+                         keep_tokens: int = DEFAULT_KEEP_TOKENS) -> None:
+    """Compact ctx.conversation and post the outcome to the chat.
+
+    The reporting wrapper shared by every compaction trigger: the /compact
+    command runs it as a queued unit of work, and the automatic
+    token-threshold compaction calls it directly. On success the summary is
+    posted as a rich message followed by the token savings; a refusal
+    (CompactionError) is posted as-is and the conversation is left alone.
+    The announcing "Starting Compaction..." message is awaited just before
+    the summarizing call begins (compact_context's on_start hook).
+    """
+    async def on_start() -> None:
+        await ctx.messaging.send_message('Starting Compaction...')
+
+    try:
+        result = await compact_context(ctx, keep_tokens=keep_tokens,
+                                       on_start=on_start)
+    except CompactionError as e:
+        await ctx.messaging.send_message(str(e))
+        return
+    await ctx.messaging.send_message(result.summary, parse_mode='LLM')
+    await ctx.messaging.send_message(
+        f'Compaction complete: {result.tokens_before:,} tokens '
+        f'-> {result.tokens_after:,} tokens')
