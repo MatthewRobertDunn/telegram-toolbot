@@ -113,6 +113,36 @@ class TestRunLlmReplies(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured['model'], 'override-model')
 
 
+class TestThinkSplitModel(unittest.IsolatedAsyncioTestCase):
+    # THINK_SPLIT_MODELS decides whether inline chain-of-thought is split
+    # out of the reply. The run derives that from ctx.model, so a
+    # subagent's own model gets the same treatment as the main loop's.
+
+    TAG_CLOSE = '</th' + 'ink>'
+
+    async def _run(self, model: str, split_models: list[str]) -> str:
+        # A private settings object: ctx.model's setter writes through to
+        # the settings, and SETTINGS is shared by the rest of this module.
+        settings = SimpleNamespace(
+            show_tool_output=False, model=model, temperature=1.0,
+            top_p=0.95, thinking_keep=False)
+        ctx = mock_ctx(settings=settings, conversation=[])
+        with unittest.mock.patch.object(
+                config, 'THINK_SPLIT_MODELS', split_models), \
+                unittest.mock.patch.object(
+                    run_llm_mod, 'client',
+                    _fake_client({}, [_chunk(
+                        'thoughts' + self.TAG_CLOSE + 'reply')])):
+            return await run_llm_mod.run_llm(ctx)
+
+    async def test_inline_thinking_is_stripped_for_a_split_model(self):
+        self.assertEqual(await self._run('split-m', ['split-m']), 'reply')
+
+    async def test_inline_thinking_is_kept_for_other_models(self):
+        self.assertEqual(await self._run('plain-m', ['split-m']),
+                         'thoughts' + self.TAG_CLOSE + 'reply')
+
+
 class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_id_comes_from_whichever_conversation_is_in_play(
@@ -593,8 +623,8 @@ def _failing_client(errors: list):
     return client, calls
 
 
-def _completion_cfg() -> run_llm_mod.RunConfig:
-    return run_llm_mod.RunConfig(model='m', conversation=Conversation())
+def _completion_ctx():
+    return mock_ctx(settings=SETTINGS, conversation=[])
 
 
 class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
@@ -621,10 +651,10 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
         with self._patched(clock, sleeps), \
                 unittest.mock.patch.object(run_llm_mod, 'client', client):
             result = await run_llm_mod._one_completion(
-                _completion_cfg(),
-                SETTINGS,  # type: ignore[arg-type]
+                _completion_ctx(),
+                None,
                 presenter=run_llm_mod.NullPresenter(),
-                strip_thinking=False, budget=budget)
+                budget=budget)
         return result, sleeps, clock
 
     async def test_client_errors_fail_immediately(self):
@@ -652,10 +682,10 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
                         side_effect=TypeError('unexpected kwarg'))):
             with self.assertRaises(TypeError):
                 await run_llm_mod._one_completion(
-                    _completion_cfg(),
-                    SETTINGS,  # type: ignore[arg-type]
+                    _completion_ctx(),
+                    None,
                     presenter=run_llm_mod.NullPresenter(),
-                    strip_thinking=False, budget=1000)
+                    budget=1000)
         self.assertEqual(sleeps, [])
         # The client was never reached: construction failed first.
         self.assertEqual(calls, [])
@@ -698,10 +728,10 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
                     run_llm_mod, '_retry_max_delay', lambda: 3.0), \
                 unittest.mock.patch.object(run_llm_mod, 'client', client):
             result = await run_llm_mod._one_completion(
-                _completion_cfg(),
-                SETTINGS,  # type: ignore[arg-type]
+                _completion_ctx(),
+                None,
                 presenter=run_llm_mod.NullPresenter(),
-                strip_thinking=False, budget=100)
+                budget=100)
         self.assertIsNone(result)
         # 1.2x growth with a hard per-sleep cap.
         self.assertLessEqual(max(sleeps), 3.0)
@@ -727,10 +757,10 @@ class TestRetryPolicy(unittest.IsolatedAsyncioTestCase):
                 unittest.mock.patch.object(run_llm_mod, 'client', client):
             with self.assertRaises(asyncio.CancelledError):
                 await run_llm_mod._one_completion(
-                    _completion_cfg(),
-                    SETTINGS,  # type: ignore[arg-type]
+                    _completion_ctx(),
+                    None,
                     presenter=run_llm_mod.NullPresenter(),
-                    strip_thinking=False, budget=1000)
+                    budget=1000)
         # It was mid-retry (at least one sleep) when the stop landed.
         self.assertGreaterEqual(len(sleeps), 1)
 
