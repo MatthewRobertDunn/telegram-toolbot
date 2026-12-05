@@ -31,8 +31,7 @@ from dataclasses import dataclass
 
 from agent_context import AgentContext, SubagentContext
 from conversation import Conversation
-from handlers.presenter import (NullPresenter, RunPresenter,
-                                TelegramPresenter)
+from handlers.presenter import NullPresenter, TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
                               run_llm)
 from messages import tool_call_ids
@@ -266,28 +265,28 @@ async def _run_compaction(
     if on_start is not None:
         await on_start()
 
-    # The summary is a nested run on its own scratch conversation, so it gets
-    # a detached context on the compaction model (the settings property
-    # resolves the fallback; detached_context deep-copies, so the override
-    # never leaks into the user's settings).
+    # The summary is a nested run on its own scratch conversation, so it
+    # gets a detached context on the compaction model (the settings
+    # property resolves the fallback; detached_context deep-copies, so the
+    # override never leaks into the user's settings).
     scratch = Conversation([
         {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
         {'role': 'user',
          'content': f'Conversation transcript:\n\n{split.older_text}'
                     f'\n\n{SUMMARY_PROMPT}'},
     ])
-    # Interactive compaction streams the summary like a reply - the same
-    # chat output as a manual /compact. A subagent compaction is silent:
-    # its run context has no messaging at all, so NullPresenter is both
-    # what it wants and all it could drive.
-    if isinstance(ctx, AgentContext):
-        run_ctx = ctx.detached_context(
-            scratch, model=ctx.settings.compact_model)
+    run_ctx = ctx.detached_context(scratch, model=ctx.settings.compact_model)
+    # The presenter follows the *clone's* kind - it is what the presenter
+    # drives, and what pyright can narrow (the call above is statically a
+    # SubagentContext even when ctx is an AgentContext). Interactive
+    # compaction streams the summary like a reply - the same chat output
+    # as a manual /compact; a subagent compaction is silent: its run
+    # context has no messaging at all, so NullPresenter is both what it
+    # wants and all it could drive.
+    if isinstance(run_ctx, AgentContext):
         presenter = TelegramPresenter(run_ctx, thinking=False)
     else:
-        run_ctx = ctx.detached_context(
-            scratch, model=ctx.settings.compact_model)
-        presenter: RunPresenter = NullPresenter()
+        presenter = NullPresenter()
     # Recursion guard: no before_completion here - passing the
     # auto-compaction hook would let a compaction trigger itself, and the
     # scratch conversation is a single summary request anyway.
