@@ -554,6 +554,90 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rounds, [['assistant', 'tool']])
 
 
+class TestBeforeCompletion(unittest.IsolatedAsyncioTestCase):
+    # The pre-request hook: the one place a run may reshape (e.g. shrink)
+    # its own history between the inbox drain and the next request.
+
+    async def test_runs_before_every_request_and_its_edits_are_sent(self):
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        calls: list = []
+        events: list = []
+        streams = [
+            [_tool_chunk('echo_tool', '{}')],
+            [_chunk('done')],
+        ]
+        tool_defs = [{"type": "function",
+                      "function": {"name": "echo_tool", "parameters": {}}}]
+
+        async def echo_tool():
+            return 'ok'
+
+        async def before_completion(run_ctx):
+            self.assertIs(run_ctx, ctx)
+            events.append(('hook', len(calls)))
+            run_ctx.conversation.add_user(f'injected-{len(calls)}')
+
+        async def fake_create(**kwargs):
+            events.append(('request', len(calls)))
+            index = len(calls)
+            calls.append(kwargs)
+
+            async def stream():
+                for c in streams[index]:
+                    yield c
+            return stream()
+
+        client = SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=fake_create)))
+        with unittest.mock.patch.object(run_llm_mod, 'client', client):
+            result = await run_llm_mod.run_llm(
+                ctx,
+                tools=ToolSurface(definitions=tool_defs,
+                                  functions={'echo_tool': echo_tool}),
+                before_completion=before_completion)
+        self.assertEqual(result, 'done')
+        # The hook precedes both requests; the tool round sits between.
+        self.assertEqual(events, [('hook', 0), ('request', 0),
+                                  ('hook', 1), ('request', 1)])
+        # Each request was built from the history the hook left behind.
+        self.assertEqual(calls[0]['messages'][-1]['content'], 'injected-0')
+        self.assertEqual(calls[1]['messages'][-1]['content'], 'injected-1')
+
+    async def test_runs_after_the_drain_so_injected_mail_is_visible(self):
+        message = SubagentMessage(id='abc', state=SubagentStatus.IDLE,
+                                  description='T', result='the report')
+        inbox = SubagentInbox(address(1, None, self._testMethodName))
+        await inbox.send(message)
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        queue_id = message.queue_id
+        assert queue_id is not None
+        seen: list = []
+
+        async def before_completion(run_ctx):
+            seen.append([m.get('custom', {}).get('inbox_message_id')
+                         for m in run_ctx.conversation.messages])
+
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                _fake_client({}, [_chunk('reply')])):
+            result = await run_llm_mod.run_llm(
+                ctx, inbox=inbox, before_completion=before_completion)
+        self.assertEqual(result, 'reply')
+        # The drain of this iteration happened before the hook ran.
+        self.assertEqual(seen, [[queue_id]])
+
+    async def test_default_none_leaves_the_loop_unchanged(self):
+        captured: dict = {}
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                _fake_client(captured, [_chunk('reply')])):
+            result = await run_llm_mod.run_llm(
+                mock_ctx(settings=SETTINGS, conversation=[]))
+        self.assertEqual(result, 'reply')
+        # No hook, no edits: the request went out with the history as-is.
+        self.assertEqual(captured['messages'], [])
+
+
 class _FakeStatusError(Exception):
     """A stand-in for openai.APIStatusError carrying a status code."""
 

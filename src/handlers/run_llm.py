@@ -290,6 +290,9 @@ async def run_llm(ctx: SubagentContext,
                   inbox: SubagentInbox | None = None,
                   on_change: Callable[[SubagentContext], Awaitable[None]]
                   | None = None,
+                  before_completion: Callable[[SubagentContext],
+                                              Awaitable[None]]
+                  | None = None,
                   presenter: RunPresenter | None = None) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
@@ -305,6 +308,12 @@ async def run_llm(ctx: SubagentContext,
     before the queue row is acknowledged, so a crash redelivers instead of
     losing mail.
 
+    ``before_completion``, when given, runs before each completion request
+    with ``ctx``, after the inbox drain (so injected mail is already in the
+    history it sees) and before the request is assembled (so the request is
+    built from whatever history the hook leaves behind - the one place a
+    run may shrink its own context).
+
     tools is a ToolSurface (see tool_registry.surface_for); None means no
     tools. A hallucinated name outside the surface gets 'Unknown tool'.
     """
@@ -316,6 +325,8 @@ async def run_llm(ctx: SubagentContext,
 
     while True:
         await _drain_inbox(ctx, inbox, presenter, on_change)
+        if before_completion is not None:
+            await before_completion(ctx)
         message = await _one_completion(
             ctx, tools, presenter, budget=_retry_budget())
         if message is None:
