@@ -174,10 +174,8 @@ async def _one_completion(ctx: SubagentContext,
                           budget: float) -> ConsumeStreamResult | None:
     """One completion request under the module retry policy.
 
-    The request is built from ``ctx`` - its model, history and settings -
-    so a caller cannot hand in a model or history that disagrees with the
-    context the run acts on. ``tools`` is the run's ToolSurface (None
-    means no tools).
+    The request is assembled from ``ctx`` - its model, history and
+    settings - plus the run's ``tools`` (None means no tools).
 
     Retries within the wall-clock ``budget``; a budget of zero or less
     means a single attempt. Returns the consumed stream, or None when the
