@@ -8,7 +8,7 @@ from async_utils import atomic_call
 from agent_context import AgentContext
 from command_registry import command
 from command_spec import usage_line
-from compaction import DEFAULT_KEEP_TOKENS, CompactionError, compact_context
+from compaction import DEFAULT_KEEP_TOKENS, run_compaction
 from conversation import (ConversationMessageType, RegenerationAction,
                           is_thinking_message)
 from handlers.generation_queue import (
@@ -315,21 +315,3 @@ async def compact_command(ctx: AgentContext):
 
     await submit_task(ctx, lambda: run_compaction(ctx, keep_tokens),
                       stopped_message='Compaction stopped.')
-
-
-async def run_compaction(ctx: AgentContext, keep_tokens: int) -> None:
-    """One unit of work: compact the conversation, reporting progress and
-    the token savings."""
-    async def on_start() -> None:
-        await ctx.messaging.send_message('Starting Compaction...')
-
-    try:
-        result = await compact_context(ctx, keep_tokens=keep_tokens,
-                                       on_start=on_start)
-    except CompactionError as e:
-        await ctx.messaging.send_message(str(e))
-        return
-    await ctx.messaging.send_message(result.summary, parse_mode='LLM')
-    await ctx.messaging.send_message(
-        f'Compaction complete: {result.tokens_before:,} tokens '
-        f'-> {result.tokens_after:,} tokens')
