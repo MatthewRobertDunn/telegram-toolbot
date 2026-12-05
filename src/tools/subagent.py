@@ -36,6 +36,7 @@ from agent_inbox import (PARENT_ID, SubagentInbox, SubagentMessage,
                          SubagentStatus, address, clear_main_inbox,
                          conversation_epoch, get_main_inbox)
 from agent_context import SubagentContext, AgentContext
+from compaction import auto_compact_if_needed
 from conversation import Conversation
 from handlers.presenter import NullPresenter
 from handlers.run_llm import run_llm
@@ -259,6 +260,16 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
             run_ctx.id, status=str(SubagentStatus.RUNNING),
             description=run_ctx.description, model=run_ctx.model)
 
+    async def before_completion(run_ctx: SubagentContext) -> None:
+        """Auto-compact the run's own context once it outgrows the threshold.
+
+        Silent: the run context has no messaging, so this path cannot post.
+        A compaction is persisted immediately through on_change so a crash
+        cannot lose the checkpoint.
+        """
+        if await auto_compact_if_needed(run_ctx):
+            await on_change(run_ctx)
+
     token = _current_subagent.set(record)
     inbox = record.inbox
     assert inbox is not None
@@ -273,6 +284,7 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
             tools=surface_for(SUBAGENT),
             inbox=inbox,
             on_change=on_change,
+            before_completion=before_completion,
             presenter=NullPresenter(),
         )
     except asyncio.CancelledError:

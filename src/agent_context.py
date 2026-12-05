@@ -157,6 +157,34 @@ class SubagentContext:
     def model(self, value: str) -> None:
         self._model = value
 
+    def detached_context(self,
+                         conversation: "Conversation",
+                         model: str | None = None) -> "SubagentContext":
+        """A silent clone for a nested run against this context.
+
+        Unlike ``new_subagent_context`` (which isolates a subagent from its
+        parent with a fresh ``UserData``), this shares the state one more
+        run of the same agent should share: the same ``user_data`` (sandbox
+        read marks) and the same ``message_thread_id``, acting on the given
+        conversation with a deepcopy of this context's settings. ``model``,
+        when given, goes into the clone's own model slot; omitted, it
+        resolves through the usual property fallback. ``id`` and
+        ``description`` stay unset - a nested run is not the subagent
+        itself.
+
+        The defining property: there is no messaging here to share, so a
+        nested run on this context is silent by construction - it cannot
+        reach the chat any more than this context can.
+        """
+        return SubagentContext(
+            user_id=self.user_id,
+            user_data=self.user_data,
+            conversation=conversation,
+            settings=copy.deepcopy(self.settings),
+            model=model,
+            message_thread_id=self.message_thread_id,
+        )
+
 
 def _system_prompt_for(settings: "UserSettings") -> str:
         base = settings.system_prompt
@@ -357,7 +385,8 @@ class AgentContext(SubagentContext):
         )
 
     def detached_context(self,
-                         conversation: "Conversation") -> "AgentContext":
+                         conversation: "Conversation",
+                         model: str | None = None) -> "AgentContext":
         """A clone for a nested run that must not touch this thread's state.
 
         Unlike ``new_subagent_context`` (which isolates a subagent from its
@@ -370,12 +399,20 @@ class AgentContext(SubagentContext):
 
         The clone's own conversation is the one it was given (a fresh session
         id becomes this run's ``x-opencode-session``), and its settings are a
-        copy of this agent run's effective settings.
+        copy of this agent run's effective settings. ``model``, when given,
+        overrides the copy only: it is set on the cloned settings, never on
+        this run's (or, for an unthreaded run, the user's shared template's).
+        See :meth:`SubagentContext.detached_context` for the silent variant
+        for contexts that have nothing to post with.
         """
         agent_data = AgentData(
             conversation=conversation,
             settings=copy.deepcopy(self.settings),
         )
+        if model is not None:
+            # On the copy only: the settings setter would re-point the
+            # user's shared template when this run is unthreaded.
+            agent_data.settings.model = model
         return AgentContext(
             update=self.update,
             context=self.context,

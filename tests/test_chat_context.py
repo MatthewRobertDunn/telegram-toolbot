@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from agent_inbox import SubagentInbox
 from agent_context import (SubagentContext,
                                  AgentContext,
-                                 AgentData)
+                                 AgentData,
+                                 UserData)
 from context_factory import create_agent_context
 from conversation import Conversation
 from mock_context import mock_ctx
@@ -153,7 +154,8 @@ class TestSubagentContextIsolation(unittest.TestCase):
                   if not name.startswith('_')}
         self.assertEqual(
             public, {'user_id', 'id', 'description', 'message_thread_id',
-                     'user_data', 'model', 'conversation', 'settings'})
+                     'user_data', 'model', 'conversation', 'settings',
+                     'detached_context'})
 
 
 class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):
@@ -181,6 +183,84 @@ class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(topic.message_thread_id, 2)
         self.assertIsNot(plain.conversation, topic.conversation)
         self.assertIs(plain.user_data, topic.user_data)
+
+
+class TestDetachedContext(unittest.TestCase):
+    # The silent nested-run clone: shares the user-scoped state a second
+    # run of the same agent needs, copies everything per-run, and offers
+    # no way to post.
+
+    def _silent(self) -> SubagentContext:
+        settings = UserSettings.default()
+        settings.model = 'orig-m'
+        settings.subagent_model = 'sub-default'
+        return SubagentContext(
+            user_id=1,
+            user_data=UserData(),
+            conversation=Conversation(),
+            settings=settings,
+            message_thread_id=2)
+
+    def test_silent_clone_shares_the_user_and_copies_the_run(self):
+        sub = self._silent()
+        own = Conversation()
+        clone = sub.detached_context(own)
+        # Silent by construction: no messaging handle, no Telegram objects.
+        self.assertIs(type(clone), SubagentContext)
+        self.assertNotIsInstance(clone, AgentContext)
+        self.assertFalse(hasattr(clone, 'messaging'))
+        self.assertFalse(hasattr(clone, 'bot'))
+        self.assertFalse(hasattr(clone, 'chat'))
+        # Shared user-scoped state.
+        self.assertEqual(clone.user_id, sub.user_id)
+        self.assertIs(clone.user_data, sub.user_data)
+        self.assertEqual(clone.message_thread_id, sub.message_thread_id)
+        self.assertEqual(clone.message_thread_id, 2)
+        # Per-run state: the given conversation and a settings copy.
+        self.assertIs(clone.conversation, own)
+        self.assertIsNot(clone.settings, sub.settings)
+        clone.settings.model = 'changed'
+        self.assertEqual(sub.settings.model, 'orig-m')
+        # A nested run is not the subagent itself.
+        self.assertIsNone(clone.id)
+        self.assertIsNone(clone.description)
+
+    def test_model_override_is_honored_and_falls_back_otherwise(self):
+        sub = self._silent()
+        self.assertEqual(
+            sub.detached_context(Conversation(), model='override-m').model,
+            'override-m')
+        # No override: the usual property fallback (the subagent model
+        # setting), not the parent's model slot.
+        self.assertEqual(sub.detached_context(Conversation()).model,
+                         'sub-default')
+
+    def test_interactive_clone_model_override_touches_the_copy_only(self):
+        parent = _parent()
+        template = parent.user_data.settings
+        assert template is not None
+        clone = parent.detached_context(Conversation(), model='m-x')
+        self.assertEqual(clone.model, 'm-x')
+        # The parent's run settings - and the template an unthreaded run
+        # shares - are untouched.
+        self.assertEqual(parent.settings.model, 'm')
+        self.assertIs(parent.user_data.settings, template)
+        self.assertEqual(template.model, 'm')
+
+    def test_interactive_clone_without_model_keeps_sharing_semantics(self):
+        parent = mock_ctx(settings=copy.deepcopy(SETTINGS),
+                          conversation=[{'role': 'system', 'content': 'sys'}],
+                          message_thread_id=2)
+        own = Conversation()
+        clone = parent.detached_context(own)
+        self.assertEqual(clone.model, parent.model)
+        self.assertIs(clone.user_data, parent.user_data)
+        self.assertIs(clone.bot, parent.bot)
+        self.assertIs(clone.chat, parent.chat)
+        self.assertIsNot(clone.settings, parent.settings)
+        self.assertEqual(clone.settings.model, parent.settings.model)
+        self.assertIs(clone.conversation, own)
+        self.assertEqual(clone.message_thread_id, 2)
 
 
 if __name__ == '__main__':

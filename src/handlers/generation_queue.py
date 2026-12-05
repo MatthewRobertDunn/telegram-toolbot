@@ -33,6 +33,7 @@ from typing import Any
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
 from agent_context import AgentContext, SubagentContext
+from compaction import auto_compact_if_needed
 from persistence import conversation_store
 from tool_registry import PARENT, surface_for
 from .presenter import TelegramPresenter
@@ -122,7 +123,8 @@ async def generate_response(ctx: AgentContext, content: str | None = None,
     One run_llm call per turn: it drains the inbox at the top of every
     iteration, so mail present when the reply starts is answered here.
     Later mail has its own queued wakeup, which is why no further looping
-    is needed.
+    is needed. Before each request the conversation auto-compacts once it
+    outgrows the threshold.
     """
     if content is not None:
         ctx.conversation.add_user(
@@ -140,10 +142,23 @@ async def generate_response(ctx: AgentContext, content: str | None = None,
         await conversation_store.save_conversation(
             run_ctx.user_id, run_ctx.message_thread_id, run_ctx.conversation)
 
+    async def before_completion(run_ctx: SubagentContext) -> None:
+        """Auto-compact once the conversation outgrows the user's threshold.
+
+        run_llm calls this before each completion request with the run's own
+        context. A compaction is persisted immediately (persist_main) so a
+        restart cannot reload the un-compacted history, and interactive runs
+        announce through run_compaction - the chat sees a manual /compact's
+        output, streamed summary included.
+        """
+        if await auto_compact_if_needed(run_ctx):
+            await persist_main(run_ctx)
+
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),
                                  inbox=get_main_inbox(ctx),
                                  on_change=persist_main,
+                                 before_completion=before_completion,
                                  presenter=TelegramPresenter(
                                      ctx,
                                      thinking=ctx.settings.thinking_keep))

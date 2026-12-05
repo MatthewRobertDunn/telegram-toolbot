@@ -23,6 +23,7 @@ from conversation import Conversation, ConversationMessageType
 from messaging import Messaging
 from mock_context import mock_ctx
 from persistence import conversation_store
+from tokens import TOKENS_PER_CHAR
 from tool_registry import PARENT, SUBAGENT, ToolSurface, all_tools, surface_for
 from tool_registration import register_tools
 from tools import subagent as subagent_mod
@@ -44,6 +45,22 @@ from tools.subagent import (
 SETTINGS = SimpleNamespace(
     show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
     subagent_model='sub-m', thinking_keep=False)
+
+
+def _text(tokens: int) -> str:
+    """A string that token_count() estimates at exactly `tokens` tokens."""
+    return 'x' * int(tokens / TOKENS_PER_CHAR)
+
+
+def _big_conversation() -> list:
+    """Two exchanges totalling just over 30k estimated tokens."""
+    return [
+        {'role': 'system', 'content': 'system prompt'},
+        {'role': 'user', 'content': _text(8_000) + ' first question'},
+        {'role': 'assistant', 'content': _text(8_000) + ' first answer'},
+        {'role': 'user', 'content': _text(8_000) + ' second question'},
+        {'role': 'assistant', 'content': _text(8_000) + ' second answer'},
+    ]
 
 
 def _ctx(user_id: int = 997, thread_id: int | None = None):
@@ -452,6 +469,66 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         store.update_subagent_status.assert_awaited_once()
         self.assertEqual(
             store.update_subagent_status.call_args.args[3], 'failed')
+
+
+class TestRunSubagentAutoCompact(unittest.IsolatedAsyncioTestCase):
+    # The before_completion hook _run_subagent hands run_llm: above the
+    # threshold the run compacts its own context silently and persists the
+    # checkpoint through the RUNNING-row path before asking the model.
+
+    async def test_run_compacts_silently_and_persists_the_checkpoint(self):
+        parent = _ctx()
+        parent.settings = SimpleNamespace(  # type: ignore[assignment]
+            show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
+            subagent_model='sub-m', thinking_keep=False,
+            compact_auto_tokens=25_000, compact_model='compact-m')
+        conversation = Conversation(_big_conversation())
+        record = _record(parent, conversation=conversation)
+        calls: list = []
+        contents = ['THE SUMMARY', 'final report']
+
+        async def fake_create(**kwargs):
+            calls.append(kwargs)
+            content = contents.pop(0)
+
+            async def stream():
+                yield _chunk(content)
+            return stream()
+
+        store_patch, store = _fake_store()
+        send = unittest.mock.AsyncMock(return_value=[])
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                SimpleNamespace(chat=SimpleNamespace(
+                    completions=SimpleNamespace(create=fake_create)))), \
+                unittest.mock.patch.object(Messaging, 'send_message', send), \
+                unittest.mock.patch.object(subagent_mod, '_notify_parent',
+                                           unittest.mock.AsyncMock()) as notify, \
+                store_patch:
+            await subagent_mod._run_subagent(parent, record, model='sub-m')
+
+        # The run completed on its compacted context: the completion
+        # request (the second one - the first is the summary run) was
+        # built from the checkpoint.
+        self.assertIs(record.status, SubagentStatus.IDLE)
+        self.assertEqual(len(calls), 2)
+        request = calls[1]['messages']
+        self.assertEqual([m['role'] for m in request], ['system', 'user'])
+        self.assertIn('<conversation-checkpoint>', request[1]['content'])
+        self.assertIn('THE SUMMARY', request[1]['content'])
+        self.assertNotIn('first question', request[1]['content'])
+        # The RUNNING-row save - the hook's persistence, before the
+        # request - already carried the compacted conversation.
+        running = store.save_conversation.await_args_list[0]
+        self.assertEqual(running.kwargs['status'], 'running')
+        self.assertIn('<conversation-checkpoint>',
+                      running.args[2].messages[1]['content'])
+        # Silence: nothing was posted anywhere - the run context has no
+        # messaging to post with, and the parent heard only the single
+        # end-of-run inbox receipt.
+        send.assert_not_awaited()
+        notify.assert_awaited_once()
+        self.assertIs(notify.call_args.args[1].state, SubagentStatus.IDLE)
 
 
 class TestManager(unittest.IsolatedAsyncioTestCase):
