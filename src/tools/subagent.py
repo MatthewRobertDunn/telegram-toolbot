@@ -227,19 +227,27 @@ async def _wakeup_parent(ctx: AgentContext, epoch: int) -> None:
         logger.error('parent wakeup failed', exc_info=True)
 
 
-async def _persist_status(parent: AgentContext, record: SubagentRecord,
+async def _persist_status(ctx: SubagentContext,
                           status: SubagentStatus) -> None:
     """Update only a record's persisted status."""
     await conversation_store.update_subagent_status(
-        parent.user_id, parent.message_thread_id, record.id, str(status))
+        ctx.user_id, ctx.message_thread_id, ctx.id, str(status))
 
 
 async def _run_subagent(parent: AgentContext, record: SubagentRecord,
                         model: str | None) -> None:
     conversation = record.conversation
     assert conversation is not None
+    # One context for the whole run: its identity (thread, agent id,
+    # description, model) is what the durability hook persists, so the
+    # hooks never reach back to `parent` for values the run already knows.
+    ctx = parent.new_subagent_context(
+        conversation,
+        model=record.model if record.model is not None else model,
+        id=record.id,
+        description=record.description)
 
-    async def on_change(conv: Conversation) -> None:
+    async def on_change(run_ctx: SubagentContext) -> None:
         """Keep the RUNNING row current so a crash mid-run loses no rounds.
 
         Called by run_llm after each drained inbox message (before that
@@ -247,9 +255,9 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
         persisted payload always matches the work that has already run.
         """
         await conversation_store.save_conversation(
-            parent.user_id, parent.message_thread_id, conv, record.id,
-            status=str(SubagentStatus.RUNNING), description=record.description,
-            model=record.model if record.model is not None else model)
+            run_ctx.user_id, run_ctx.message_thread_id, run_ctx.conversation,
+            run_ctx.id, status=str(SubagentStatus.RUNNING),
+            description=run_ctx.description, model=run_ctx.model)
 
     token = _current_subagent.set(record)
     inbox = record.inbox
@@ -261,7 +269,7 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
         # stop).
         await asyncio.sleep(0)
         result = await run_llm(
-            parent.new_subagent_context(conversation, model=model),
+            ctx,
             tools=surface_for(SUBAGENT),
             inbox=inbox,
             on_change=on_change,
@@ -273,7 +281,7 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
         # No payload write: a cancelled run may have left a half-written
         # assistant/tool pair behind, and the last good payload is still
         # in sqlite. Only the status changes, so steering can resume it.
-        await _persist_status(parent, record, SubagentStatus.IDLE)
+        await _persist_status(ctx, SubagentStatus.IDLE)
         # A task cancelled before its first run never runs this cleanup, so
         # subagent_stop owns the stop notice; this is only a mid-run fallback.
         if record.mark_notified():
@@ -290,7 +298,7 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
     except Exception as e:
         record.finish(SubagentStatus.FAILED)
         record.conversation = None
-        await _persist_status(parent, record, SubagentStatus.FAILED)
+        await _persist_status(ctx, SubagentStatus.FAILED)
         # Log the failure whoever owns the user-visible notice: the
         # notification claim only gates the inbox receipt, never the
         # operator log.
@@ -312,10 +320,9 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
 
     record.finish(SubagentStatus.IDLE)
     await conversation_store.save_conversation(
-        parent.user_id, parent.message_thread_id, conversation,
-        record.id, status=str(SubagentStatus.IDLE),
-        description=record.description,
-        model=record.model if record.model is not None else model)
+        ctx.user_id, ctx.message_thread_id, ctx.conversation,
+        ctx.id, status=str(SubagentStatus.IDLE),
+        description=ctx.description, model=ctx.model)
     # The run is over: drop the in-memory history. sqlite is the source
     # of truth, so a steer reloads exactly what was persisted.
     record.conversation = None
