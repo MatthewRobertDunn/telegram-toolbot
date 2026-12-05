@@ -388,11 +388,13 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
                                   description='T', result='the report')
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
-        conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        conversation = ctx.conversation
         order: list = []
         original_acknowledge = MessageQueue.acknowledge
 
-        async def on_change(conversation):
+        async def on_change(run_ctx):
+            self.assertIs(run_ctx, ctx)
             order.append('persist')
 
         async def spy(self_q, message_id):
@@ -401,7 +403,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
         with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
             await run_llm_mod._drain_inbox(
-                conversation, inbox, on_change=on_change)
+                ctx, inbox, on_change=on_change)
         # add_inbox_message -> persist -> acknowledge, in that order.
         self.assertEqual(order, ['persist', 'ack'])
         self.assertTrue(await inbox.empty())
@@ -428,7 +430,8 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
                                   description='T', result='the report')
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
-        conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        conversation = ctx.conversation
         queue_id = message.queue_id
         assert queue_id is not None
         conversation.add_inbox_message(queue_id, 'the report')
@@ -442,7 +445,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
         with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
             await run_llm_mod._drain_inbox(
-                conversation, inbox, on_change=on_change)
+                ctx, inbox, on_change=on_change)
         self.assertEqual(acknowledged, [queue_id])
         on_change.assert_not_awaited()
         self.assertTrue(await inbox.empty())
@@ -457,9 +460,10 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
                                   description='T', result='boom report')
         inbox = SubagentInbox(address(1, None, self._testMethodName))
         await inbox.send(message)
-        conversation = Conversation([])
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        conversation = ctx.conversation
 
-        async def on_change(conversation):
+        async def on_change(run_ctx):
             raise RuntimeError('db down')
 
         acknowledged: list = []
@@ -471,7 +475,7 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
 
         with unittest.mock.patch.object(MessageQueue, 'acknowledge', spy):
             with self.assertRaises(RuntimeError):
-                await run_llm_mod._drain_inbox(conversation, inbox,
+                await run_llm_mod._drain_inbox(ctx, inbox,
                                                on_change=on_change)
         self.assertEqual(acknowledged, [])
         self.assertFalse(await inbox.empty())
@@ -491,14 +495,14 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         inbox = await self._inbox(message)
         saved: list = []
 
-        async def on_change(conversation):
-            saved.append(list(conversation.messages))
+        async def on_change(run_ctx):
+            saved.append(list(run_ctx.conversation.messages))
 
         async def fake_collapsible(title, body):
             return [77]
 
         ctx.messaging.send_collapsible = fake_collapsible  # type: ignore[method-assign]
-        await run_llm_mod._drain_inbox(ctx.conversation, inbox,
+        await run_llm_mod._drain_inbox(ctx, inbox,
                                        presenter=TelegramPresenter(ctx),
                                        on_change=on_change)
         self.assertEqual(saved, [list(ctx.conversation.messages)])
@@ -531,8 +535,9 @@ class TestInboxDrain(unittest.IsolatedAsyncioTestCase):
         ]
         rounds: list = []
 
-        async def on_change(conversation):
-            rounds.append([m.get('role') for m in conversation.messages])
+        async def on_change(run_ctx):
+            rounds.append([m.get('role')
+                           for m in run_ctx.conversation.messages])
 
         tool_defs = [{"type": "function",
                       "function": {"name": "web_search", "parameters": {}}}]

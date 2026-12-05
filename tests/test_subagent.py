@@ -222,6 +222,11 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
         self.assertIs(sub_ctx.conversation, conversation)
         self.assertIsNot(sub_ctx.user_data, parent.user_data)
         self.assertEqual(sub_ctx.model, 'sub-m')
+        # The context carries the run's identity, so the durability hook
+        # can persist the row without reaching back to the parent.
+        self.assertEqual(sub_ctx.id, 'sub1')
+        self.assertEqual(sub_ctx.description, 'Job')
+        self.assertEqual(sub_ctx.message_thread_id, parent.message_thread_id)
         self.assertEqual(record.status, SubagentStatus.IDLE)
         # The run is over: sqlite keeps the history, the record drops it.
         self.assertIsNone(record.conversation)
@@ -318,7 +323,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         async def fake_run_llm(ctx, **kwargs):
             captured['on_change'] = kwargs['on_change']
             conversation.add_tool('round output', 'c1')
-            await kwargs['on_change'](conversation)
+            await kwargs['on_change'](ctx)
             return 'done'
 
         store_patch, store = _fake_store()
@@ -349,7 +354,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         record = _record(parent, conversation=conversation, model='own-m')
 
         async def fake_run_llm(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
+            await kwargs['on_change'](ctx)
             return 'done'
 
         store_patch, store = _fake_store()
@@ -371,7 +376,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         record = _record(parent, conversation=conversation)
 
         async def fake_run_llm(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
+            await kwargs['on_change'](ctx)
             return 'done'
 
         store_patch, store = _fake_store()
@@ -397,7 +402,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         async def hanging(ctx, **kwargs):
             # A round completes, then the task hangs until stopped: the
             # mid-run save is the only payload write of the run.
-            await kwargs['on_change'](conversation)
+            await kwargs['on_change'](ctx)
             started.set()
             await asyncio.sleep(60)
             return 'never'
@@ -432,7 +437,7 @@ class TestRunSubagentOnChange(unittest.IsolatedAsyncioTestCase):
         record = _record(parent, conversation=conversation)
 
         async def boom(ctx, **kwargs):
-            await kwargs['on_change'](conversation)
+            await kwargs['on_change'](ctx)
             raise RuntimeError('kaboom')
 
         store_patch, store = _fake_store()
@@ -1059,12 +1064,13 @@ class TestInboxReceipt(unittest.IsolatedAsyncioTestCase):
             show_tool_output=show_tool_output, model='m',
             temperature=1.0, top_p=0.95)
         conversation = Conversation()
+        ctx.conversation = conversation
         inbox = SubagentInbox(address(997, None, '0'))
         await inbox.send(message)
         send = unittest.mock.AsyncMock(return_value=[9])
         ctx.messaging.send_collapsible = send
         await run_llm_mod._drain_inbox(
-            conversation, inbox,
+            ctx, inbox,
             presenter=TelegramPresenter(ctx) if announce else None)
         return conversation, send
 

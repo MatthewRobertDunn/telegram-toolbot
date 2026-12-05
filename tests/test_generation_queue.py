@@ -274,8 +274,10 @@ class TestGenerationPersistence(unittest.TestCase):
             asyncio.run(gq.generate_response(ctx, 'hello'))
             on_change = run.call_args.kwargs['on_change']
             self.assertIsNotNone(on_change)
-            # What run_llm calls after each drained message / tool round.
-            asyncio.run(on_change(ctx.conversation))
+            # What run_llm calls after each drained message / tool round:
+            # it hands the run's context, so the hook keys the row by the
+            # agent that actually ran.
+            asyncio.run(on_change(ctx))
         save.assert_awaited_with(5, None, ctx.conversation)
 
     def test_worker_persists_the_main_row_via_conversation_store(self):
@@ -436,7 +438,7 @@ class TestStopLeavesInboxConsistent(unittest.IsolatedAsyncioTestCase):
             id='abc', state=SubagentStatus.IDLE, description='T',
             result='the report'))
         # The drain (what run_llm does at the top of every iteration)...
-        await run_llm_mod._drain_inbox(conversation, inbox)
+        await run_llm_mod._drain_inbox(ctx, inbox)
         self.assertTrue(await inbox.empty())
         # ...then a /stop cancels the run: the committed turn survives.
         users = [m for m in conversation.messages if m['role'] == 'user']

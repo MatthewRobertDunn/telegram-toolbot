@@ -93,11 +93,11 @@ class UserData:
 class SubagentContext:
     """The subagent's own view of a chat, with no way to write to it.
 
-    Deliberately minimal: who the agent acts for plus the state of its own
-    work (its conversation and settings). Everything geared towards
-    talking to the user - the Telegram objects, the messaging handle, the
-    slash-command text, the parent's generation bookkeeping - lives on the
-    interactive subclass.
+    Deliberately minimal: who the agent acts for, which agent it is, plus
+    the state of its own work (its conversation and settings). Everything
+    geared towards talking to the user - the Telegram objects, the
+    messaging handle, the slash-command text, the parent's generation
+    bookkeeping - lives on the interactive subclass.
 
     Every tool receives this type, so a tool cannot post to the chat, send
     files or typing indicators: the capability is simply absent.
@@ -106,8 +106,14 @@ class SubagentContext:
     def __init__(self, *, user_id: int, user_data: UserData,
                  conversation: "Conversation | None",
                  settings: "UserSettings | None",
-                 model: str | None = None) -> None:
+                 model: str | None = None,
+                 message_thread_id: int | None = None,
+                 id: str | None = None,
+                 description: str | None = None) -> None:
         self.user_id = user_id
+        self.message_thread_id = message_thread_id
+        self.id = id
+        self.description = description
         # Per-agent state. For a subagent this is its own UserData (sandbox
         # read marks) plus its own conversation and settings snapshot, never
         # the parent's.
@@ -199,6 +205,7 @@ class AgentContext(SubagentContext):
             user_data=user_data,
             conversation=agent_data.conversation,
             settings=agent_data.settings,
+            message_thread_id=message_thread_id,
         )
         self._agent_data = agent_data
         self.update = update
@@ -207,7 +214,6 @@ class AgentContext(SubagentContext):
         self.chat = chat
         self.user = user
         self.message = message
-        self.message_thread_id = message_thread_id
         self.command_text = command_text
         self.command_name = command_name
         self.messaging = Messaging(self)
@@ -320,7 +326,10 @@ class AgentContext(SubagentContext):
 
     def new_subagent_context(self,
                              conversation: Conversation,
-                             model: str | None = None) -> SubagentContext:
+                             model: str | None = None,
+                             id: str | None = None,
+                             description: str | None = None
+                             ) -> SubagentContext:
         """Build the isolated context a subagent runs against.
 
         The clone deliberately shares no mutable state with the parent:
@@ -331,7 +340,10 @@ class AgentContext(SubagentContext):
         accidental mutation impossible rather than merely discouraged.
 
         ``model`` is the model the subagent runs on; omitted, it resolves
-        to the context's ``subagent_model`` setting.
+        to the context's ``subagent_model`` setting. ``id`` and
+        ``description`` identify the subagent record it belongs to, and
+        ``message_thread_id`` is inherited from the parent: a subagent
+        still acts in its parent's thread even though it cannot post.
         """
         return SubagentContext(
             user_id=self.user_id,
@@ -339,6 +351,9 @@ class AgentContext(SubagentContext):
             conversation=conversation,
             settings=copy.deepcopy(self.settings),
             model=model,
+            message_thread_id=self.message_thread_id,
+            id=id,
+            description=description,
         )
 
     def detached_context(self,

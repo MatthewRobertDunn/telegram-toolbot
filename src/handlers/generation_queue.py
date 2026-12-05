@@ -32,8 +32,7 @@ from typing import Any
 
 from agent_inbox import get_main_inbox
 from async_utils import atomic_call
-from agent_context import AgentContext
-from conversation import Conversation
+from agent_context import AgentContext, SubagentContext
 from persistence import conversation_store
 from tool_registry import PARENT, surface_for
 from .presenter import TelegramPresenter
@@ -129,15 +128,17 @@ async def generate_response(ctx: AgentContext, content: str | None = None,
         ctx.conversation.add_user(
             content, telegram_message_ids=telegram_message_id)
 
-    async def persist_main(conversation: Conversation) -> None:
+    async def persist_main(run_ctx: SubagentContext) -> None:
         """Write the main conversation row (agent None).
 
         The hook run_llm calls after every durable step (drained inbox
         message, tool-call round), so this thread's history tracks the
-        live conversation instead of only the job's final save.
+        live conversation instead of only the job's final save. It
+        persists through the run's own context, so the row is keyed by
+        the agent that actually ran.
         """
         await conversation_store.save_conversation(
-            ctx.user_id, ctx.message_thread_id, conversation)
+            run_ctx.user_id, run_ctx.message_thread_id, run_ctx.conversation)
 
     gpt_response = await run_llm(ctx,
                                  tools=surface_for(PARENT),

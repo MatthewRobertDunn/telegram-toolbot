@@ -111,6 +111,34 @@ class TestSubagentContextIsolation(unittest.TestCase):
         # The parent still runs on its own model, not the subagent's.
         self.assertEqual(parent.model, 'm')
 
+    def test_identity_is_carried_by_the_context(self):
+        parent = _parent()
+        sub = parent.new_subagent_context(
+            Conversation(), id='abc', description='Job')
+        self.assertEqual(sub.id, 'abc')
+        self.assertEqual(sub.description, 'Job')
+        # The subagent acts in its parent's thread even though it cannot
+        # post to it.
+        self.assertIsNone(sub.message_thread_id)
+        self.assertEqual(sub.user_id, parent.user_id)
+        # The main agent is not a subagent: no id, no description.
+        self.assertIsNone(parent.id)
+        self.assertIsNone(parent.description)
+
+    def test_subagent_inherits_a_topic_thread_id(self):
+        # A subagent cannot post, but it still needs its parent's thread
+        # to key sqlite rows and its inbox.
+        parent = mock_ctx(settings=copy.deepcopy(SETTINGS),
+                          conversation=[{'role': 'system', 'content': 'sys'}],
+                          message_thread_id=2)
+        sub = parent.new_subagent_context(Conversation(), id='abc')
+        self.assertEqual(parent.message_thread_id, 2)
+        self.assertEqual(sub.message_thread_id, 2)
+        self.assertEqual(sub.id, 'abc')
+
+    def test_description_defaults_to_none(self):
+        self.assertIsNone(_child(_parent()).description)
+
     def test_interactive_model_tracks_settings(self):
         parent = _parent()
         parent.settings.model = 'retuned'
@@ -124,8 +152,8 @@ class TestSubagentContextIsolation(unittest.TestCase):
         public = {name for name in dir(_child(_parent()))
                   if not name.startswith('_')}
         self.assertEqual(
-            public, {'user_id', 'user_data', 'model',
-                     'conversation', 'settings'})
+            public, {'user_id', 'id', 'description', 'message_thread_id',
+                     'user_data', 'model', 'conversation', 'settings'})
 
 
 class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):

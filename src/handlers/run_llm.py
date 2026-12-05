@@ -97,10 +97,10 @@ async def execute_tool_call(ctx: SubagentContext, tool_call,
         return f"Tool '{name}' execution error: {e}"
 
 
-async def _drain_inbox(conversation: Conversation,
+async def _drain_inbox(ctx: SubagentContext,
                        inbox: SubagentInbox | None,
                        presenter: RunPresenter | None = None,
-                       on_change: Callable[[Conversation], Awaitable[None]]
+                       on_change: Callable[[SubagentContext], Awaitable[None]]
                        | None = None) -> None:
     """Move queued agent messages into the conversation as user turns.
 
@@ -116,9 +116,14 @@ async def _drain_inbox(conversation: Conversation,
     The receipt post and the id attachment run as one cancellation unit, and
     both run before the persist, so a saved row always carries the ids of the
     posts it describes.
+
+    The hook receives ``ctx`` (not just its conversation), so it can persist
+    using the run's own identity - thread, agent id, model - rather than
+    reaching back to whoever started the run.
     """
     if inbox is None:
         return
+    conversation = ctx.conversation
     while True:
         message = await inbox.dequeue()
         if message is None:
@@ -141,7 +146,7 @@ async def _drain_inbox(conversation: Conversation,
                     lambda ids: sink.add_telegram_message_id(ids),
                 )
             if on_change is not None:
-                await on_change(conversation)
+                await on_change(ctx)
         await inbox.acknowledge(message)
 
 
@@ -161,7 +166,7 @@ class RunConfig:
     model: str
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
-    on_change: Callable[[Conversation], Awaitable[None]] | None = None
+    on_change: Callable[[SubagentContext], Awaitable[None]] | None = None
 
     @property
     def offer_tools(self) -> bool:
@@ -308,7 +313,7 @@ async def _dispatch_tool_calls(ctx: SubagentContext,
 async def run_llm(ctx: SubagentContext,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
-                  on_change: Callable[[Conversation], Awaitable[None]]
+                  on_change: Callable[[SubagentContext], Awaitable[None]]
                   | None = None,
                   presenter: RunPresenter | None = None) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
@@ -321,8 +326,9 @@ async def run_llm(ctx: SubagentContext,
     model asked for tools - executes every call and asks again. Presentation
     goes through ``presenter`` (drafts, tool-call announcements, inbox
     receipts, kept thinking); durability goes through ``on_change``, which
-    is called after each drained message and each tool round, before the
-    queue row is acknowledged, so a crash redelivers instead of losing mail.
+    is called with ``ctx`` after each drained message and each tool round,
+    before the queue row is acknowledged, so a crash redelivers instead of
+    losing mail.
 
     tools is a ToolSurface (see tool_registry.surface_for); None means no
     tools. A hallucinated name outside the surface gets 'Unknown tool'.
@@ -338,8 +344,7 @@ async def run_llm(ctx: SubagentContext,
     await presenter.start()
 
     while True:
-        await _drain_inbox(cfg.conversation, cfg.inbox, presenter,
-                           cfg.on_change)
+        await _drain_inbox(ctx, cfg.inbox, presenter, cfg.on_change)
         message = await _one_completion(
             cfg, settings, presenter,
             strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
@@ -369,4 +374,4 @@ async def run_llm(ctx: SubagentContext,
         # model for the next completion: a crash in between must not lose
         # an assistant tool_calls turn whose results already ran.
         if cfg.on_change is not None:
-            await cfg.on_change(cfg.conversation)
+            await cfg.on_change(ctx)
