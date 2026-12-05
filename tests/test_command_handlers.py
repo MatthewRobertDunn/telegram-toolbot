@@ -20,11 +20,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 import handlers.command_handlers as command_handlers
 import handlers.conversation_handlers as conversation_handlers
 import handlers.memory_handlers as memory_handlers
+import user_settings
 from agent_context import (AgentContext, AgentData, UserData)
 from context_factory import _parse_command_text, _parse_command_name
 from command_registry import CommandRegistry
 from command_spec import usage_line
 from commands import COMMANDS, bot_commands, lookup_command, register_commands
+from config import LLM_MODEL
 from conversation import Conversation
 from handlers.middleware import handler
 from mock_context import mock_ctx
@@ -106,6 +108,9 @@ class CommandTableTest(unittest.TestCase):
         # renders, so a syntax change lands in both or neither.
         expected = {
             'compact': (conversation_handlers, 'COMPACT_USAGE'),
+            'compact_auto_tokens': (command_handlers,
+                                    'COMPACT_AUTO_TOKENS_USAGE'),
+            'compact_model': (command_handlers, 'COMPACT_MODEL_USAGE'),
             'systemprompt': (command_handlers, 'SYSTEMPROMPT_USAGE'),
             'model': (command_handlers, 'MODEL_USAGE'),
             'subagent_model': (command_handlers, 'SUBAGENT_MODEL_USAGE'),
@@ -293,6 +298,138 @@ class HandlerUsageRenderTest(unittest.IsolatedAsyncioTestCase):
                 for substring in substrings:
                     self.assertIn(substring, bot.sent[0])
                 self.assertNotIn('@MyBot', bot.sent[0])
+
+
+class CompactSettingsCommandTest(unittest.IsolatedAsyncioTestCase):
+    """The /compact_auto_tokens and /compact_model commands: show, set,
+    reject and reset, mirroring the subagent model and /compact shapes."""
+
+    @staticmethod
+    def _ctx(text: str, bot=None):
+        return CommandParsingTest._ctx(text, bot=bot)
+
+    async def test_no_arg_shows_current_threshold_and_usage(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_auto_tokens', bot=bot)
+        with _isolated_stores():
+            await command_handlers.compact_auto_tokens_command(ctx)
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIn('Current auto-compact threshold is `600,000` tokens',
+                      bot.sent[0])
+        self.assertIn('Usage: `/compact_auto_tokens [token threshold]`',
+                      bot.sent[0])
+
+    async def test_valid_arg_sets_the_threshold(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_auto_tokens 250000', bot=bot)
+        with _isolated_stores():
+            await command_handlers.compact_auto_tokens_command(ctx)
+        self.assertEqual(ctx.settings.compact_auto_tokens, 250_000)
+        self.assertEqual(bot.sent,
+                         ['Auto-compact threshold set to `250,000` tokens.'])
+
+    async def test_bad_arg_shows_usage_and_changes_nothing(self):
+        for text in ('/compact_auto_tokens abc', '/compact_auto_tokens 0',
+                     '/compact_auto_tokens -5'):
+            with self.subTest(text=text):
+                bot = _Bot()
+                ctx = self._ctx(text, bot=bot)
+                with _isolated_stores():
+                    await command_handlers.compact_auto_tokens_command(ctx)
+                self.assertEqual(
+                    bot.sent,
+                    ['Usage: `/compact_auto_tokens [token threshold]`'])
+                self.assertEqual(
+                    ctx.settings.compact_auto_tokens,
+                    user_settings.DEFAULT_AUTO_COMPACT_TOKENS)
+
+    async def test_reset_restores_the_default_threshold(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_auto_tokens_reset', bot=bot)
+        ctx.settings.compact_auto_tokens = 100_000
+        with _isolated_stores():
+            await command_handlers.compact_auto_tokens_reset_command(ctx)
+        self.assertEqual(ctx.settings.compact_auto_tokens,
+                         user_settings.DEFAULT_AUTO_COMPACT_TOKENS)
+        self.assertEqual(
+            bot.sent,
+            ['Auto-compact threshold reset to default `600,000` tokens.'])
+
+    async def test_compact_model_no_arg_shows_current_and_usage(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_model', bot=bot)
+        with _isolated_stores():
+            await command_handlers.compact_model_command(ctx)
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIn(f'Current compaction model is `{LLM_MODEL}`',
+                      bot.sent[0])
+        self.assertIn('Usage: `/compact_model <model_id>`', bot.sent[0])
+
+    async def test_compact_model_arg_sets_the_model(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_model compact-model', bot=bot)
+        with _isolated_stores():
+            await command_handlers.compact_model_command(ctx)
+        self.assertEqual(ctx.settings.compact_model, 'compact-model')
+        self.assertEqual(bot.sent, ['Compaction model set to `compact-model`.'])
+
+    async def test_compact_model_reset_falls_back_to_the_user_model(self):
+        bot = _Bot()
+        ctx = self._ctx('/compact_model_reset', bot=bot)
+        ctx.settings.compact_model = 'compact-model'
+        with _isolated_stores():
+            await command_handlers.compact_model_reset_command(ctx)
+        self.assertEqual(ctx.settings.compact_model, LLM_MODEL)
+        self.assertEqual(
+            bot.sent,
+            [f'Compaction model reset to default `{LLM_MODEL}`.'])
+
+
+class CompactSettingsTest(unittest.TestCase):
+    """The compact_auto_tokens and compact_model settings themselves."""
+
+    def test_defaults_resolve_to_the_module_constant_and_model(self):
+        settings = UserSettings.default()
+        self.assertEqual(settings.compact_auto_tokens,
+                         user_settings.DEFAULT_AUTO_COMPACT_TOKENS)
+        self.assertEqual(settings.compact_auto_tokens, 600_000)
+        self.assertEqual(settings.compact_model, LLM_MODEL)
+
+    def test_compact_auto_tokens_setter_validates(self):
+        settings = UserSettings.default()
+        for bad in (0, -1, '600000', 1.5):
+            with self.subTest(value=repr(bad)):
+                with self.assertRaises(ValueError):
+                    settings.compact_auto_tokens = bad  # type: ignore
+        settings.compact_auto_tokens = 250_000
+        self.assertEqual(settings.compact_auto_tokens, 250_000)
+        # None is the reset, not an invalid value.
+        settings.compact_auto_tokens = None
+        self.assertEqual(settings.compact_auto_tokens, 600_000)
+
+    def test_compact_model_setter_validates_and_falls_back(self):
+        settings = UserSettings.default()
+        settings.model = 'main-model'
+        # No override: the user's current model stands in.
+        self.assertEqual(settings.compact_model, 'main-model')
+        with self.assertRaises(ValueError):
+            settings.compact_model = '   '
+        settings.compact_model = 'compact-model'
+        self.assertEqual(settings.compact_model, 'compact-model')
+        settings.compact_model = None
+        self.assertEqual(settings.compact_model, 'main-model')
+
+    def test_compact_settings_survive_a_json_round_trip(self):
+        settings = UserSettings.default()
+        settings.compact_auto_tokens = 250_000
+        settings.compact_model = 'compact-model'
+
+        restored = UserSettings.from_json(settings.to_json())
+        self.assertEqual(restored.compact_auto_tokens, 250_000)
+        self.assertEqual(restored.compact_model, 'compact-model')
+        # The stored form keeps the raw values, not the resolved defaults.
+        self.assertIn('"compact_auto_tokens": 250000', settings.to_json())
+        self.assertIn('"compact_model": "compact-model"', settings.to_json())
 
 
 class HandlerErrorBoundaryTest(unittest.IsolatedAsyncioTestCase):

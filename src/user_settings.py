@@ -20,6 +20,8 @@ import config
 DEFAULT_SYSTEM_PROMPT: str = 'You are a helpful assistant running as a Telegram chat bot. Answer the user\'s questions to the best of your ability.'
 # Fallback when the user never set one (matches the datetime tool's UTC).
 DEFAULT_TIMEZONE: str = 'UTC'
+# Tokens above which a conversation auto-compacts when unset.
+DEFAULT_AUTO_COMPACT_TOKENS: int = 600_000
 
 @dataclass
 class UserSettingsSerialized:
@@ -32,6 +34,8 @@ class UserSettingsSerialized:
     thinking_keep: bool | None = None
     subagent_model: str | None = None
     timezone: str | None = None
+    compact_auto_tokens: int | None = None
+    compact_model: str | None = None
 
     @classmethod
     def from_json(cls, json_str: str) -> UserSettingsSerialized:
@@ -103,6 +107,28 @@ class UserSettings:
                     f"Unknown timezone '{value}'. "
                     "Use an IANA name like 'Australia/Sydney'.")
         self._settings.timezone = value
+
+    @property
+    def compact_auto_tokens(self) -> int:
+        return (self._settings.compact_auto_tokens
+                if self._settings.compact_auto_tokens is not None
+                else DEFAULT_AUTO_COMPACT_TOKENS)
+
+    @compact_auto_tokens.setter
+    def compact_auto_tokens(self, value: int | None):
+        if value is not None and (not isinstance(value, int) or value < 1):
+            raise ValueError('compact_auto_tokens must be a positive integer')
+        self._settings.compact_auto_tokens = value
+
+    @property
+    def compact_model(self) -> str:
+        # Falls back to the user's current model (/model), like the
+        # subagent model's final fallback.
+        return self._settings.compact_model or self.model
+
+    @compact_model.setter
+    def compact_model(self, value: str | None):
+        self._settings.compact_model = self._text('compact_model', value)
 
     @property
     def temperature(self) -> float:
