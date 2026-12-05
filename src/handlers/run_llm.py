@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Any
 
 import config
@@ -10,8 +9,6 @@ from agent_inbox import SubagentInbox, SubagentMessage
 from async_utils import atomic, atomic_call
 from tool_registry import ToolSurface
 from agent_context import SubagentContext
-from conversation import Conversation, ConversationMessage
-from user_settings import UserSettings
 from .draft_streamer import DraftSink
 from .consume_stream import ConsumeStreamResult, consume_stream
 from .presenter import NullPresenter, RunPresenter
@@ -150,56 +147,35 @@ async def _drain_inbox(ctx: SubagentContext,
         await inbox.acknowledge(message)
 
 
-@dataclass(frozen=True)
-class RunConfig:
-    """Everything one run_llm call can vary.
-
-    The phases take this config object instead of the keyword arguments.
-    ``conversation`` and ``model`` both come from the context the caller
-    built (``ctx.conversation`` / ``ctx.model``), so the phases never see
-    a missing value.
-    """
-
-    # No default: the resolved history is not optional, and every
-    # constructor passes it by keyword.
-    conversation: Conversation
-    model: str
-    tools: ToolSurface | None = None
-    inbox: SubagentInbox | None = None
-    on_change: Callable[[SubagentContext], Awaitable[None]] | None = None
-
-    @property
-    def offer_tools(self) -> bool:
-        return self.tools is not None
-
-
-def _request_kwargs(cfg: RunConfig, settings: UserSettings) -> dict:
+def _request_kwargs(ctx: SubagentContext, tools: ToolSurface | None) -> dict:
     """The chat.completions.create kwargs for one round, assembled from
-    cfg and the history."""
+    the context (its model, history and settings) and the run's tools."""
+    settings = ctx.settings
     create_kwargs: dict = dict(
-        model=cfg.model,
-        messages=cfg.conversation.to_openai(),
+        model=ctx.model,
+        messages=ctx.conversation.to_openai(),
         n=1,
         temperature=settings.temperature,
         top_p=settings.top_p,
         stream=True,
         extra_headers={
-            "x-opencode-session": cfg.conversation.id,
+            "x-opencode-session": ctx.conversation.id,
         },
     )
-    tools = cfg.tools
     if tools is not None:
         create_kwargs["tools"] = tools.definitions
         create_kwargs["tool_choice"] = "auto"
     return create_kwargs
 
 
-async def _one_completion(cfg: RunConfig,
-                          settings: UserSettings,
+async def _one_completion(ctx: SubagentContext,
+                          tools: ToolSurface | None,
                           presenter: RunPresenter,
-                          strip_thinking: bool,
                           budget: float) -> ConsumeStreamResult | None:
     """One completion request under the module retry policy.
+
+    The request is assembled from ``ctx`` - its model, history and
+    settings - plus the run's ``tools`` (None means no tools).
 
     Retries within the wall-clock ``budget``; a budget of zero or less
     means a single attempt. Returns the consumed stream, or None when the
@@ -220,15 +196,14 @@ async def _one_completion(cfg: RunConfig,
         attempt += 1
         # Outside the retry try: assembly is deterministic, so a failure
         # here is a bug (or broken history), not a transient condition.
-        create_kwargs = _request_kwargs(cfg, settings)
+        create_kwargs = _request_kwargs(ctx, tools)
         try:
             presenter.new_round()
             response: Any = await client.chat.completions.create(
                 **create_kwargs)
-            message = await consume_stream(
-                response, presenter, strip_thinking=strip_thinking)
+            message = await consume_stream(response, presenter)
             if (not message.content and not message.reasoning_content
-                    and (not message.tool_calls or not cfg.offer_tools)):
+                    and (not message.tool_calls or tools is None)):
                 raise RuntimeError('empty response from model')
             return message
         except Exception as e:
@@ -253,7 +228,6 @@ async def _one_completion(cfg: RunConfig,
 
 
 async def _dispatch_tool_calls(ctx: SubagentContext,
-                               conversation: Conversation,
                                message: ConsumeStreamResult,
                                tool_map: dict,
                                presenter: RunPresenter,
@@ -265,6 +239,7 @@ async def _dispatch_tool_calls(ctx: SubagentContext,
     attaches tool-supplied images as a follow-up user message, leaving
     history ready for the next completion round.
     """
+    conversation = ctx.conversation
     assistant_message = conversation.add_assistant(message.content or '')
     if message.reasoning_content:
         # DeepSeek/Kimi thinking mode require the reasoning_content of a
@@ -335,20 +310,14 @@ async def run_llm(ctx: SubagentContext,
     """
     if presenter is None:
         presenter = NullPresenter()
-    cfg = RunConfig(model=ctx.model, conversation=ctx.conversation,
-                    tools=tools, inbox=inbox, on_change=on_change)
-    settings = ctx.settings
-    effective_model = cfg.model
 
-    tool_map = cfg.tools.functions if cfg.tools else {}
+    tool_map = tools.functions if tools else {}
     await presenter.start()
 
     while True:
-        await _drain_inbox(ctx, cfg.inbox, presenter, cfg.on_change)
+        await _drain_inbox(ctx, inbox, presenter, on_change)
         message = await _one_completion(
-            cfg, settings, presenter,
-            strip_thinking=effective_model in config.THINK_SPLIT_MODELS,
-            budget=_retry_budget())
+            ctx, tools, presenter, budget=_retry_budget())
         if message is None:
             presenter.new_round()
             return NO_RESPONSE_MESSAGE
@@ -358,8 +327,8 @@ async def run_llm(ctx: SubagentContext,
         # clone); add_thinking no-ops when nothing was posted, so silent
         # runs leave no trailing thinking behind.
         ids = await presenter.thinking(message.reasoning_content)
-        cfg.conversation.add_thinking(telegram_message_ids=ids)
-        if not message.tool_calls or not cfg.offer_tools:
+        ctx.conversation.add_thinking(telegram_message_ids=ids)
+        if not message.tool_calls or tools is None:
             if message.tool_calls:
                 logger.warning('model returned tool calls while tools are '
                                'disabled; ignoring them')
@@ -368,10 +337,9 @@ async def run_llm(ctx: SubagentContext,
             if message.reasoning_content:
                 return message.reasoning_content
             return NO_CONTENT_MESSAGE
-        await _dispatch_tool_calls(ctx, cfg.conversation, message, tool_map,
-                                   presenter)
+        await _dispatch_tool_calls(ctx, message, tool_map, presenter)
         # Persist the tool round (calls plus results) before asking the
         # model for the next completion: a crash in between must not lose
         # an assistant tool_calls turn whose results already ran.
-        if cfg.on_change is not None:
-            await cfg.on_change(ctx)
+        if on_change is not None:
+            await on_change(ctx)

@@ -122,7 +122,6 @@ If you don't need the sandbox, you can disable its tools by removing the `tools.
 | `LLM_MODEL` | `auto:smart` | Default chat model |
 | `SUBAGENT_MODEL` | *(falls back to the current `/model` setting)* | Optional override for the model used by the `subagent_start` tool (a call that passes its own `model` wins) |
 | `STREAM_DRAFTS` | `1` | Stream partial replies into the chat as they are generated (`0`/`false`/`off` to disable) |
-| `THINK_SPLIT_MODELS` | `big-pickle` | Comma-separated model IDs whose inline chain-of-thought is split out of the reply text |
 | `TEMPERATURE` | `1.0` | Sampling temperature for chat completions |
 | `TOP_P` | `0.95` | Nucleus sampling probability for chat completions |
 | `API_RETRY_TIME` | `36000` | Wall-clock seconds to keep retrying a failed completion (the router may reroute to another model); `0` disables retries |

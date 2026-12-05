@@ -1,13 +1,6 @@
-import re
 from dataclasses import dataclass
 
 from .draft_streamer import DraftSink
-
-# Some backends stream reasoning inline in the content field (instead of
-# the reasoning_content field), ending in a bare close tag; split there so
-# chain-of-thought never reaches Telegram in the final message.
-_THINK_CLOSE = '</th' + 'ink>'
-_THINK_RE = re.compile(r'^(.*?)(?:' + _THINK_CLOSE + r')(.*)$', flags=re.DOTALL)
 
 
 @dataclass
@@ -33,19 +26,7 @@ class ConsumeStreamResult:
     reasoning_content: str | None
 
 
-def _split_thinking(text: str) -> tuple[str, str]:
-    """Split LLM content at the first think close tag into (visible,
-    reasoning). Drafts stream the raw text; the split happens only when
-    the final message is assembled.
-    """
-    match = _THINK_RE.match(text)
-    if match:
-        return match.group(2).strip(), match.group(1).strip()
-    return text.strip(), ''
-
-
-async def consume_stream(stream, streamer: DraftSink,
-                         strip_thinking: bool) -> ConsumeStreamResult:
+async def consume_stream(stream, streamer: DraftSink) -> ConsumeStreamResult:
     """Read a chat completion stream, forwarding content to live drafts."""
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -123,14 +104,8 @@ async def consume_stream(stream, streamer: DraftSink,
                 id=entry['id'],
                 function=FunctionCall(name=entry['name'],
                                       arguments=entry['arguments'])))
-    if strip_thinking:
-        visible, streamed_reasoning = _split_thinking(''.join(content_parts))
-    else:
-        visible = ''.join(content_parts).strip()
-        streamed_reasoning = ''
     return ConsumeStreamResult(
-        content=visible or None,
+        content=''.join(content_parts).strip() or None,
         tool_calls=tool_calls or None,
-        reasoning_content=(''.join(reasoning_parts) or streamed_reasoning
-                           or None),
+        reasoning_content=''.join(reasoning_parts) or None,
     )
