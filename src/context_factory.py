@@ -94,7 +94,8 @@ async def create_agent_context(
     # everything up front so AgentContext always receives a fully
     # populated AgentData.
     agent_data = agent_data_map.get(thread_id)
-    if not isinstance(agent_data, AgentData):
+    fresh = not isinstance(agent_data, AgentData)
+    if fresh:
         if user_data.settings is None:
             user_data.settings = (
                 await load_settings(user.id, None)
@@ -113,7 +114,6 @@ async def create_agent_context(
             conversation=conversation,
             settings=agent_settings,
         )
-        agent_data_map[thread_id] = agent_data
 
     # Refresh the system head every update: settings (e.g. /systemprompt)
     # may have changed since the conversation was created.
@@ -132,10 +132,15 @@ async def create_agent_context(
         command_text=_parse_command_text(text),
         command_name=_parse_command_name(text),
     )
-    # Rebuild this thread's subagent records from sqlite (once per thread;
-    # the function guards itself). Imported locally to avoid a cycle.
-    from tools.subagent import restore_subagents
-    await restore_subagents(ctx)
+    # Rebuild this thread's subagent records on the update that built the
+    # thread's AgentData (imported locally to avoid a cycle). The map
+    # entry is published only once the records are in, so the thread's
+    # state loads all-or-none: a failure anywhere discards this load, and
+    # the next update retries it from a clean slate.
+    if fresh:
+        from tools.subagent import restore_subagents
+        await restore_subagents(ctx)
+    agent_data_map[thread_id] = agent_data
     return ctx
 
 
