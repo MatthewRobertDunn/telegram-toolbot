@@ -113,36 +113,6 @@ class TestRunLlmReplies(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured['model'], 'override-model')
 
 
-class TestThinkSplitModel(unittest.IsolatedAsyncioTestCase):
-    # THINK_SPLIT_MODELS decides whether inline chain-of-thought is split
-    # out of the reply. The run derives that from ctx.model, so a
-    # subagent's own model gets the same treatment as the main loop's.
-
-    TAG_CLOSE = '</th' + 'ink>'
-
-    async def _run(self, model: str, split_models: list[str]) -> str:
-        # A private settings object: ctx.model's setter writes through to
-        # the settings, and SETTINGS is shared by the rest of this module.
-        settings = SimpleNamespace(
-            show_tool_output=False, model=model, temperature=1.0,
-            top_p=0.95, thinking_keep=False)
-        ctx = mock_ctx(settings=settings, conversation=[])
-        with unittest.mock.patch.object(
-                config, 'THINK_SPLIT_MODELS', split_models), \
-                unittest.mock.patch.object(
-                    run_llm_mod, 'client',
-                    _fake_client({}, [_chunk(
-                        'thoughts' + self.TAG_CLOSE + 'reply')])):
-            return await run_llm_mod.run_llm(ctx)
-
-    async def test_inline_thinking_is_stripped_for_a_split_model(self):
-        self.assertEqual(await self._run('split-m', ['split-m']), 'reply')
-
-    async def test_inline_thinking_is_kept_for_other_models(self):
-        self.assertEqual(await self._run('plain-m', ['split-m']),
-                         'thoughts' + self.TAG_CLOSE + 'reply')
-
-
 class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_id_comes_from_whichever_conversation_is_in_play(

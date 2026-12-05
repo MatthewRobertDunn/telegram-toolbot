@@ -192,7 +192,6 @@ async def _one_completion(ctx: SubagentContext,
     give_up_at = _loop_time() + budget
     time_to_wait = 1.0
     attempt = 0
-    strip_thinking = ctx.model in config.THINK_SPLIT_MODELS
     while True:
         if attempt and _loop_time() >= give_up_at:
             break
@@ -204,8 +203,7 @@ async def _one_completion(ctx: SubagentContext,
             presenter.new_round()
             response: Any = await client.chat.completions.create(
                 **create_kwargs)
-            message = await consume_stream(
-                response, presenter, strip_thinking=strip_thinking)
+            message = await consume_stream(response, presenter)
             if (not message.content and not message.reasoning_content
                     and (not message.tool_calls or tools is None)):
                 raise RuntimeError('empty response from model')
