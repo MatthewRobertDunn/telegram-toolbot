@@ -149,16 +149,16 @@ async def _drain_inbox(conversation: Conversation,
 class RunConfig:
     """Everything one run_llm call can vary.
 
-    run_llm's keyword arguments map onto this one-for-one; the phases take
-    the config object instead. ``conversation`` is always
-    ``ctx.conversation`` - the caller owns which conversation a run sees by
-    building a detached context - so the phases never see a None.
+    The phases take this config object instead of the keyword arguments.
+    ``conversation`` and ``model`` both come from the context the caller
+    built (``ctx.conversation`` / ``ctx.model``), so the phases never see
+    a missing value.
     """
 
     # No default: the resolved history is not optional, and every
     # constructor passes it by keyword.
     conversation: Conversation
-    model: str | None = None
+    model: str
     tools: ToolSurface | None = None
     inbox: SubagentInbox | None = None
     on_change: Callable[[Conversation], Awaitable[None]] | None = None
@@ -172,7 +172,7 @@ def _request_kwargs(cfg: RunConfig, settings: UserSettings) -> dict:
     """The chat.completions.create kwargs for one round, assembled from
     cfg and the history."""
     create_kwargs: dict = dict(
-        model=cfg.model if cfg.model is not None else settings.model,
+        model=cfg.model,
         messages=cfg.conversation.to_openai(),
         n=1,
         temperature=settings.temperature,
@@ -306,7 +306,6 @@ async def _dispatch_tool_calls(ctx: SubagentContext,
 
 
 async def run_llm(ctx: SubagentContext,
-                  model: str | None = None,
                   tools: ToolSurface | None = None,
                   inbox: SubagentInbox | None = None,
                   on_change: Callable[[Conversation], Awaitable[None]]
@@ -314,26 +313,26 @@ async def run_llm(ctx: SubagentContext,
                   presenter: RunPresenter | None = None) -> str:
     """Run a model conversation to completion, executing tool calls as needed.
 
-    The run acts on ``ctx``: its conversation is ``ctx.conversation`` and its
-    settings drive each request. Each iteration drains the inbox (the only
-    injection point, so an injected message can never split an assistant
-    tool_calls message from its results), asks the model, and either returns
-    the reply or - if the model asked for tools - executes every call and
-    asks again. Presentation goes through ``presenter`` (drafts, tool-call
-    announcements, inbox receipts, kept thinking); durability goes through
-    ``on_change``, which is called after each drained message and each tool
-    round, before the queue row is acknowledged, so a crash redelivers
-    instead of losing mail.
+    The run acts on ``ctx``: its conversation is ``ctx.conversation``, its
+    model is ``ctx.model`` and its settings drive each request. Each
+    iteration drains the inbox (the only injection point, so an injected
+    message can never split an assistant tool_calls message from its
+    results), asks the model, and either returns the reply or - if the
+    model asked for tools - executes every call and asks again. Presentation
+    goes through ``presenter`` (drafts, tool-call announcements, inbox
+    receipts, kept thinking); durability goes through ``on_change``, which
+    is called after each drained message and each tool round, before the
+    queue row is acknowledged, so a crash redelivers instead of losing mail.
 
     tools is a ToolSurface (see tool_registry.surface_for); None means no
     tools. A hallucinated name outside the surface gets 'Unknown tool'.
     """
     if presenter is None:
         presenter = NullPresenter()
-    cfg = RunConfig(model=model, conversation=ctx.conversation,
+    cfg = RunConfig(model=ctx.model, conversation=ctx.conversation,
                     tools=tools, inbox=inbox, on_change=on_change)
     settings = ctx.settings
-    effective_model = cfg.model if cfg.model is not None else settings.model
+    effective_model = cfg.model
 
     tool_map = cfg.tools.functions if cfg.tools else {}
     await presenter.start()

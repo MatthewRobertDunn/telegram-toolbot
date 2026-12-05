@@ -6,6 +6,7 @@ pin that down, since a regression here means a subagent can reach the
 user's chat or the parent's coordination state.
 """
 
+import copy
 import os
 import sys
 import unittest
@@ -29,7 +30,7 @@ SETTINGS = SimpleNamespace(
 
 
 def _parent() -> AgentContext:
-    ctx = mock_ctx(settings=SETTINGS,
+    ctx = mock_ctx(settings=copy.deepcopy(SETTINGS),
                    conversation=[{'role': 'system', 'content': 'sys'}])
     ctx.main_inbox = SubagentInbox('1.None.0')
     ctx.conversation_epoch = 3
@@ -99,6 +100,22 @@ class TestSubagentContextIsolation(unittest.TestCase):
         child.settings.model = 'changed'
         self.assertEqual(parent.settings.model, 'm')
 
+    def test_model_is_per_subagent_and_independent_of_the_parent(self):
+        parent = _parent()
+        # No explicit model: the subagent model setting is the default.
+        self.assertEqual(_child(parent).model, 'sub-m')
+        child = parent.new_subagent_context(Conversation(), model='own-m')
+        self.assertEqual(child.model, 'own-m')
+        child.model = 'other-m'
+        self.assertEqual(child.model, 'other-m')
+        # The parent still runs on its own model, not the subagent's.
+        self.assertEqual(parent.model, 'm')
+
+    def test_interactive_model_tracks_settings(self):
+        parent = _parent()
+        parent.settings.model = 'retuned'
+        self.assertEqual(parent.model, 'retuned')
+
     def test_silent_surface_is_minimal(self):
         # The silent context is the tool-facing contract: identity plus the
         # agent's own state. Growing it is a deliberate decision (and a
@@ -107,7 +124,7 @@ class TestSubagentContextIsolation(unittest.TestCase):
         public = {name for name in dir(_child(_parent()))
                   if not name.startswith('_')}
         self.assertEqual(
-            public, {'user_id', 'user_data',
+            public, {'user_id', 'user_data', 'model',
                      'conversation', 'settings'})
 
 

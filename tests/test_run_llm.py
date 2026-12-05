@@ -97,6 +97,21 @@ class TestRunLlmReplies(unittest.IsolatedAsyncioTestCase):
                 mock_ctx(settings=SETTINGS, conversation=[]))
         self.assertEqual(result, 'just thinking')
 
+    async def test_request_model_comes_from_the_context(self):
+        # The model is a context property, not a run_llm argument: a
+        # subagent context's own model must reach the request unchanged.
+        ctx = mock_ctx(settings=SETTINGS, conversation=[])
+        run_ctx = ctx.new_subagent_context(
+            Conversation([{'role': 'user', 'content': 'hi'}]),
+            model='override-model')
+        captured: dict = {}
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client',
+                _fake_client(captured, [_chunk('reply')])):
+            result = await run_llm_mod.run_llm(run_ctx)
+        self.assertEqual(result, 'reply')
+        self.assertEqual(captured['model'], 'override-model')
+
 
 class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):
 
