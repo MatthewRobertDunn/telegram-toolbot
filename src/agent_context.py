@@ -99,11 +99,6 @@ class SubagentContext:
     messaging handle, the slash-command text, the parent's generation
     bookkeeping - lives on the interactive subclass.
 
-    Identity (``user_id``, ``id``, ``message_thread_id``, ``description``)
-    is not capability: knowing which thread and which agent a run belongs
-    to lets it address durable storage and its inbox, but nothing reached
-    through here can post to the chat.
-
     Every tool receives this type, so a tool cannot post to the chat, send
     files or typing indicators: the capability is simply absent.
     """
@@ -116,9 +111,6 @@ class SubagentContext:
                  id: str | None = None,
                  description: str | None = None) -> None:
         self.user_id = user_id
-        # Identity, not capability: the thread this agent acts in and which
-        # agent it is (None means the root/main agent, a string is the
-        # subagent's record id). Neither grants a way to post to the chat.
         self.message_thread_id = message_thread_id
         self.id = id
         self.description = description
