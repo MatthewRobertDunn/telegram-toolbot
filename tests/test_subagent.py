@@ -1476,24 +1476,6 @@ class TestRestoreSubagents(unittest.IsolatedAsyncioTestCase):
         assert main is not None
         self.assertEqual(main.result, 'main note')
 
-    async def test_restore_runs_once(self):
-        ctx = _ctx(user_id=self.user_id)
-        store_patch, store = _fake_store()
-        with store_patch:
-            await restore_subagents(ctx)
-            await restore_subagents(ctx)
-        self.assertTrue(ctx.subagents_restored)
-        store.load_subagent_rows.assert_awaited_once()
-
-    async def test_failed_restore_resets_the_guard(self):
-        ctx = _ctx(user_id=self.user_id)
-        store_patch, store = _fake_store(load_subagent_rows=(
-            unittest.mock.AsyncMock(side_effect=RuntimeError('db down'))))
-        with store_patch:
-            with self.assertRaises(RuntimeError):
-                await restore_subagents(ctx)
-        self.assertFalse(ctx.subagents_restored)
-
 
 class TestCancelAllPersistence(unittest.IsolatedAsyncioTestCase):
 

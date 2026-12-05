@@ -160,13 +160,6 @@ class TestSubagentContextIsolation(unittest.TestCase):
 
 class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):
 
-    async def test_restore_and_queue_start_empty(self):
-        # Per-thread durable state starts unset: restore is a one-shot
-        # on first init, and the queue is created on first use.
-        thread = AgentData(conversation=Conversation(),
-                              settings=UserSettings.default())
-        self.assertFalse(thread.subagents_restored)
-
     async def test_same_thread_returns_shared_state(self):
         store: dict = {}
         first = await _ptb_pair(store, None)

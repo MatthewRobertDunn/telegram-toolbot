@@ -16,12 +16,7 @@ from tools.subagent import SubagentRecord, SubagentStatus
 
 
 def _ctx():
-    ctx = mock_ctx(conversation=Conversation())
-    # The command middleware runs init_conversation, which restores the
-    # thread's records from sqlite on first touch. These tests install
-    # their records directly, so mark the thread as already restored.
-    ctx.subagents_restored = True
-    return ctx
+    return mock_ctx(conversation=Conversation())
 
 
 class TestSubagentListCommand(unittest.IsolatedAsyncioTestCase):

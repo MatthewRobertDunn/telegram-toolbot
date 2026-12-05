@@ -131,24 +131,50 @@ class InitConversationThreadTest(_TempDbTest):
         
         self.assertEqual(ctx.settings.model, 'thread-model')
 
-    async def test_init_restores_subagent_records_once(self):
-        # middleware.init_conversation rebuilds the thread's subagent
-        # records from sqlite; the guard makes later inits no-ops.
+    async def test_subagent_records_restore_on_the_first_init(self):
+        # create_agent_context rebuilds the thread's subagent records
+        # from sqlite on the init that built the thread's AgentData;
+        # later inits of the same thread reuse it and load nothing.
         from conversation import Conversation
         from persistence import conversation_store
 
         await conversation_store.save_conversation(
             1, 2, Conversation(), 'abc', status='idle',
             description='Old job', model='m1')
-        ctx = await _ptb_pair({}, 2)
-        
-        self.assertTrue(ctx.subagents_restored)
-        self.assertEqual(set(ctx.subagents), {'abc'})
-        record = ctx.subagents['abc']
-        self.assertEqual(record.description, 'Old job')
-        self.assertEqual(record.model, 'm1')
-        self.assertIsNone(record.conversation)
+        store: dict = {}
+        load_rows = mock.patch.object(
+            conversation_store, 'load_subagent_rows',
+            side_effect=conversation_store.load_subagent_rows)
+        with load_rows as rows:
+            ctx = await _ptb_pair(store, 2)
+            self.assertEqual(set(ctx.subagents), {'abc'})
+            record = ctx.subagents['abc']
+            self.assertEqual(record.description, 'Old job')
+            self.assertEqual(record.model, 'm1')
+            self.assertIsNone(record.conversation)
+            ctx = await _ptb_pair(store, 2)
+            # The reused AgentData kept the loaded records: no reload.
+            self.assertIs(ctx.subagents['abc'], record)
+            rows.assert_awaited_once()
         await conversation_store.delete_thread_subagents(1, 2)
+
+    async def test_failed_restore_publishes_no_agent_data(self):
+        # The thread's state loads all-or-none: the map entry is
+        # published only once the subagent records are in, so a failed
+        # restore discards the whole load and the next update retries it
+        # from a clean slate.
+        from context_factory import _AGENT_DATA_KEY
+        from tools import subagent as subagent_mod
+
+        store: dict = {}
+        with mock.patch.object(subagent_mod, 'restore_subagents',
+                               side_effect=RuntimeError('db down')):
+            with self.assertRaises(RuntimeError):
+                await _ptb_pair(store, 2)
+        self.assertNotIn(2, store.get(_AGENT_DATA_KEY, {}))
+        # The retry after the failure runs the whole load again.
+        ctx = await _ptb_pair(store, 2)
+        self.assertEqual(ctx.subagents, {})
 
 
 class SettingsDecoratorTest(_TempDbTest):

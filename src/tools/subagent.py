@@ -560,56 +560,52 @@ async def subagent_send_to_parent(ctx: SubagentContext,
 
 
 async def restore_subagents(ctx: AgentContext) -> None:
-    """Rebuild this thread's subagent records from sqlite, once.
+    """Rebuild this thread's subagent records from sqlite.
 
-    Called from ``create_agent_context`` after the main
-    conversation is loaded. Idle/failed records come back without their
-    payload; running rows reload their conversation and are resumed, so a
-    process restart continues the work instead of losing it. Queued mail
-    needs no load step: the inbox reads sqlite directly, so whatever was
-    still queued is available to the next drain.
+    Called from ``create_agent_context`` on the update that built the
+    thread's ``AgentData``, before that AgentData is published to the
+    thread map. Idle/failed records come back without their payload;
+    running rows reload their conversation and are resumed, so a process
+    restart continues the work instead of losing it. Queued mail needs no
+    load step: the inbox reads sqlite directly, so whatever was still
+    queued is available to the next drain.
+
+    A storage failure propagates: the factory publishes the AgentData
+    only after this returns, so a failed load discards the update's whole
+    load and the next update retries it from a clean slate.
     """
-    if ctx.subagents_restored:
-        return
-    ctx.subagents_restored = True
-    try:
-        rows = await conversation_store.load_subagent_rows(
-            ctx.user_id, ctx.message_thread_id, MAX_RECORDS)
-        subs: dict[str, SubagentRecord] = {}
-        for row in rows:
-            sid = str(row['subagent_id'])
-            try:
-                status = SubagentStatus(str(row['status']))
-            except ValueError:
+    rows = await conversation_store.load_subagent_rows(
+        ctx.user_id, ctx.message_thread_id, MAX_RECORDS)
+    subs: dict[str, SubagentRecord] = {}
+    for row in rows:
+        sid = str(row['subagent_id'])
+        try:
+            status = SubagentStatus(str(row['status']))
+        except ValueError:
+            status = SubagentStatus.IDLE
+        conversation = None
+        if status is SubagentStatus.RUNNING:
+            conversation = await conversation_store.load_conversation(
+                ctx.user_id, ctx.message_thread_id, sid)
+            if conversation is None:
+                # An unreadable payload cannot be resumed; keep the
+                # record visible as idle rather than crashing the init.
                 status = SubagentStatus.IDLE
-            conversation = None
-            if status is SubagentStatus.RUNNING:
-                conversation = await conversation_store.load_conversation(
-                    ctx.user_id, ctx.message_thread_id, sid)
-                if conversation is None:
-                    # An unreadable payload cannot be resumed; keep the
-                    # record visible as idle rather than crashing the init.
-                    status = SubagentStatus.IDLE
-            model = row['model']
-            subs[sid] = SubagentRecord(
-                id=sid,
-                description=str(row['description'] or ''),
-                parent=ctx,
-                conversation=conversation,
-                model=str(model) if model is not None else None,
-                status=status,
-                inbox=SubagentInbox(
-                    address(ctx.user_id, ctx.message_thread_id, sid)),
-            )
-        ctx.subagents = subs
-        for record in subs.values():
-            if record.status is not SubagentStatus.RUNNING:
-                continue
-            record.started_at = time.monotonic()
-            record.task = asyncio.create_task(
-                _run_subagent(ctx, record, model=record.model))
-    except Exception:
-        # Let the next init retry instead of leaving the thread half
-        # restored for the rest of the process's life.
-        ctx.subagents_restored = False
-        raise
+        model = row['model']
+        subs[sid] = SubagentRecord(
+            id=sid,
+            description=str(row['description'] or ''),
+            parent=ctx,
+            conversation=conversation,
+            model=str(model) if model is not None else None,
+            status=status,
+            inbox=SubagentInbox(
+                address(ctx.user_id, ctx.message_thread_id, sid)),
+        )
+    ctx.subagents = subs
+    for record in subs.values():
+        if record.status is not SubagentStatus.RUNNING:
+            continue
+        record.started_at = time.monotonic()
+        record.task = asyncio.create_task(
+            _run_subagent(ctx, record, model=record.model))

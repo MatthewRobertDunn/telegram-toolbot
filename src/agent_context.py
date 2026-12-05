@@ -71,9 +71,6 @@ class AgentData:
     main_inbox: "SubagentInbox | None" = None
     conversation_epoch: int = 0
     subagents: dict[str, "SubagentRecord"] = field(default_factory=dict)
-    # One-shot guard: the agent run's subagent records are restored from
-    # sqlite once, on the first context load.
-    subagents_restored: bool = False
 
 
 @dataclass
@@ -327,14 +324,6 @@ class AgentContext(SubagentContext):
     @subagents.setter
     def subagents(self, value: dict[str, "SubagentRecord"]) -> None:
         self._agent_data.subagents = value
-
-    @property
-    def subagents_restored(self) -> bool:
-        return self._agent_data.subagents_restored
-
-    @subagents_restored.setter
-    def subagents_restored(self, value: bool) -> None:
-        self._agent_data.subagents_restored = value
 
     @property
     def settings_loaded(self) -> bool:
