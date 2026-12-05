@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 SYSTEMPROMPT_USAGE = '<text>'
 MODEL_USAGE = '<model_id>'
 SUBAGENT_MODEL_USAGE = '<model_id>'
+COMPACT_AUTO_TOKENS_USAGE = '[token threshold]'
+COMPACT_MODEL_USAGE = '<model_id>'
 TOP_P_USAGE = '<0.0-1.0>'
 TEMPERATURE_USAGE = '<0.0-2.0>'
 TIMEZONE_USAGE = '<IANA timezone, e.g. Australia/Sydney>'
@@ -197,6 +199,63 @@ async def subagent_model_command(ctx: AgentContext):
 async def subagent_model_reset_command(ctx: AgentContext):
     ctx.settings.subagent_model = None
     await ctx.messaging.send_message(f'Subagent model reset to default `{ctx.settings.subagent_model}`.')
+
+
+@command('compact_auto_tokens',
+         'Set the token count that triggers auto-compaction',
+         usage=COMPACT_AUTO_TOKENS_USAGE)
+@settings
+async def compact_auto_tokens_command(ctx: AgentContext):
+    if not ctx.command_text:
+        await ctx.messaging.send_message(
+            f'Current auto-compact threshold is '
+            f'`{ctx.settings.compact_auto_tokens:,}` tokens\n'
+            f'{usage_line(ctx.command_name, COMPACT_AUTO_TOKENS_USAGE)}')
+        return
+    try:
+        value = int(ctx.command_text)
+        if value < 1:
+            raise ValueError
+    except ValueError:
+        await ctx.messaging.send_message(
+            usage_line(ctx.command_name, COMPACT_AUTO_TOKENS_USAGE))
+        return
+
+    ctx.settings.compact_auto_tokens = value
+    await ctx.messaging.send_message(
+        f'Auto-compact threshold set to `{value:,}` tokens.')
+
+
+@command('compact_auto_tokens_reset', 'Reset auto-compact threshold to default')
+@settings
+async def compact_auto_tokens_reset_command(ctx: AgentContext):
+    ctx.settings.compact_auto_tokens = None
+    await ctx.messaging.send_message(
+        f'Auto-compact threshold reset to default '
+        f'`{ctx.settings.compact_auto_tokens:,}` tokens.')
+
+
+@command('compact_model', 'Set the model used by compaction',
+         usage=COMPACT_MODEL_USAGE)
+@settings
+async def compact_model_command(ctx: AgentContext):
+    model = ctx.command_text
+    if not model:
+        await ctx.messaging.send_message(
+            f'Current compaction model is `{ctx.settings.compact_model}`\n'
+            f'{usage_line(ctx.command_name, COMPACT_MODEL_USAGE)}')
+        return
+
+    ctx.settings.compact_model = model
+    await ctx.messaging.send_message(f'Compaction model set to `{model}`.')
+
+
+@command('compact_model_reset', 'Reset compaction model to default')
+@settings
+async def compact_model_reset_command(ctx: AgentContext):
+    ctx.settings.compact_model = None
+    await ctx.messaging.send_message(
+        f'Compaction model reset to default `{ctx.settings.compact_model}`.')
 
 @command('top_p', 'Set top_p sampling parameter', usage=TOP_P_USAGE)
 @settings
