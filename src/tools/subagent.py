@@ -261,8 +261,7 @@ async def _run_subagent(parent: AgentContext, record: SubagentRecord,
         # stop).
         await asyncio.sleep(0)
         result = await run_llm(
-            parent.new_subagent_context(conversation),
-            model=model,
+            parent.new_subagent_context(conversation, model=model),
             tools=surface_for(SUBAGENT),
             inbox=inbox,
             on_change=on_change,

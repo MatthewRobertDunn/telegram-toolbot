@@ -105,7 +105,8 @@ class SubagentContext:
 
     def __init__(self, *, user_id: int, user_data: UserData,
                  conversation: "Conversation | None",
-                 settings: "UserSettings | None") -> None:
+                 settings: "UserSettings | None",
+                 model: str | None = None) -> None:
         self.user_id = user_id
         # Per-agent state. For a subagent this is its own UserData (sandbox
         # read marks) plus its own conversation and settings snapshot, never
@@ -113,6 +114,9 @@ class SubagentContext:
         self.user_data = user_data
         self._conversation = conversation
         self._settings = settings
+        # The model this agent runs on. Subagents set it per run; the
+        # interactive subclass derives it from its live settings instead.
+        self._model = model
 
     @property
     def conversation(self) -> "Conversation":
@@ -135,6 +139,17 @@ class SubagentContext:
     @settings.setter
     def settings(self, value: "UserSettings") -> None:
         self._settings = value
+
+    @property
+    def model(self) -> str:
+        # The subagent's own model override, else the subagent model
+        # setting (which itself falls back to the user's current model).
+        return (self._model if self._model is not None
+                else self.settings.subagent_model)
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model = value
 
 
 def _system_prompt_for(settings: "UserSettings") -> str:
@@ -304,7 +319,8 @@ class AgentContext(SubagentContext):
         return _system_prompt_for(self.settings)
 
     def new_subagent_context(self,
-                             conversation: Conversation) -> SubagentContext:
+                             conversation: Conversation,
+                             model: str | None = None) -> SubagentContext:
         """Build the isolated context a subagent runs against.
 
         The clone deliberately shares no mutable state with the parent:
@@ -313,12 +329,16 @@ class AgentContext(SubagentContext):
         conversation epoch, generation queue, subagents - and its sandbox
         read marks are not reachable from here, which is what makes an
         accidental mutation impossible rather than merely discouraged.
+
+        ``model`` is the model the subagent runs on; omitted, it resolves
+        to the context's ``subagent_model`` setting.
         """
         return SubagentContext(
             user_id=self.user_id,
             user_data=UserData(),
             conversation=conversation,
             settings=copy.deepcopy(self.settings),
+            model=model,
         )
 
     def detached_context(self,

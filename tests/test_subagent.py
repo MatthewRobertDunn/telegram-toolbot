@@ -221,7 +221,7 @@ class TestSubagentContextWiring(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(sub_ctx, 'messaging'))
         self.assertIs(sub_ctx.conversation, conversation)
         self.assertIsNot(sub_ctx.user_data, parent.user_data)
-        self.assertEqual(captured['kwargs']['model'], 'sub-m')
+        self.assertEqual(sub_ctx.model, 'sub-m')
         self.assertEqual(record.status, SubagentStatus.IDLE)
         # The run is over: sqlite keeps the history, the record drops it.
         self.assertIsNone(record.conversation)
@@ -576,8 +576,9 @@ class TestSubagentStartModel(unittest.IsolatedAsyncioTestCase):
 
     async def _started_model(self, ctx, **kwargs) -> str:
         captured: dict = {}
+
         async def fake_run_llm(ctx, **kw):
-            captured.update(kw)
+            captured['model'] = ctx.model
             return 'done'
 
         store_patch, store = _fake_store()
