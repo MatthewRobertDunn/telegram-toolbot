@@ -10,29 +10,36 @@ newest `keep_tokens` worth of transcript is kept verbatim (15000 by
 default), the rest is summarized, and no tool call is ever separated from
 its results across the boundary. Every size check here is transcript
 tokens (token_count over message_to_text lines); the raw message estimates
-(tokens.estimate_conversation_tokens) are only for the before/after
-report. Images are dropped everywhere and replaced by placeholder text.
+(tokens.estimate_conversation_tokens) are for the before/after report -
+and the auto-compact threshold check uses the raw estimate too,
+deliberately: a cheap whole-history count, no transcript rendering. Images
+are dropped everywhere and replaced by placeholder text.
 
 The split and checkpoint logic is deliberately independent of command
 handling so compaction can also run automatically once the context grows
 past a threshold (see split_for_compaction for the size checks).
 ``run_compaction`` is the reporting wrapper every trigger shares - the
-/compact command runs it as a queued unit of work, and a future automatic
-compaction calls it directly - while argument parsing and queueing stay
-in the command handler (handlers.conversation_handlers).
+/compact command runs it as a queued unit of work, and the automatic
+compaction (``auto_compact_if_needed``) calls it directly - while argument
+parsing and queueing stay in the command handler
+(handlers.conversation_handlers).
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from agent_context import AgentContext
+from agent_context import AgentContext, SubagentContext
 from conversation import Conversation
-from handlers.presenter import TelegramPresenter
+from handlers.presenter import (NullPresenter, RunPresenter,
+                                TelegramPresenter)
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
                               run_llm)
 from messages import tool_call_ids
 from tokens import token_count, estimate_conversation_tokens
 from transcript import message_to_text
+
+logger = logging.getLogger(__name__)
 
 # Tokens of recent conversation kept verbatim beside the summary.
 DEFAULT_KEEP_TOKENS = 15_000
@@ -224,7 +231,7 @@ def _split(conversation: Conversation | list,
 
 
 async def compact_context(
-        ctx: AgentContext,
+        ctx: SubagentContext,
         keep_tokens: int = DEFAULT_KEEP_TOKENS,
         on_start: Callable[[], Awaitable[None]] | None = None
 ) -> CompactionResult:
@@ -252,25 +259,39 @@ async def compact_context(
 
 
 async def _run_compaction(
-        ctx: AgentContext,
+        ctx: SubagentContext,
         split: CompactionSplit,
         on_start: Callable[[], Awaitable[None]] | None) -> CompactionResult:
     """The summarizing call and the checkpoint rebuild."""
     if on_start is not None:
         await on_start()
 
-    # The summary is a nested run on its own scratch conversation, so it gets a
-    # detached context and a presenter that streams to the user but does not
-    # post kept thinking (the summary has no reasoning to keep anyway).
-    run_ctx = ctx.detached_context(Conversation([
+    # The summary is a nested run on its own scratch conversation, so it gets
+    # a detached context on the compaction model (the settings property
+    # resolves the fallback; detached_context deep-copies, so the override
+    # never leaks into the user's settings).
+    scratch = Conversation([
         {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
         {'role': 'user',
          'content': f'Conversation transcript:\n\n{split.older_text}'
                     f'\n\n{SUMMARY_PROMPT}'},
-    ]))
-    summary = await run_llm(
-        run_ctx,
-        presenter=TelegramPresenter(run_ctx, thinking=False))
+    ])
+    # Interactive compaction streams the summary like a reply - the same
+    # chat output as a manual /compact. A subagent compaction is silent:
+    # its run context has no messaging at all, so NullPresenter is both
+    # what it wants and all it could drive.
+    if isinstance(ctx, AgentContext):
+        run_ctx = ctx.detached_context(
+            scratch, model=ctx.settings.compact_model)
+        presenter = TelegramPresenter(run_ctx, thinking=False)
+    else:
+        run_ctx = ctx.detached_context(
+            scratch, model=ctx.settings.compact_model)
+        presenter: RunPresenter = NullPresenter()
+    # Recursion guard: no before_completion here - passing the
+    # auto-compaction hook would let a compaction trigger itself, and the
+    # scratch conversation is a single summary request anyway.
+    summary = await run_llm(run_ctx, presenter=presenter)
     summary = (summary or '').strip()
     if not summary or summary in (NO_RESPONSE_MESSAGE, NO_CONTENT_MESSAGE):
         raise CompactionError('Compaction failed: no summary was produced.')
@@ -302,17 +323,19 @@ async def _run_compaction(
         tokens_after=estimate_conversation_tokens(ctx.conversation))
 
 
-async def run_compaction(ctx: AgentContext,
-                         keep_tokens: int = DEFAULT_KEEP_TOKENS) -> None:
+async def run_compaction(
+        ctx: AgentContext,
+        keep_tokens: int = DEFAULT_KEEP_TOKENS) -> CompactionResult | None:
     """Compact ctx.conversation and post the outcome to the chat.
 
     The reporting wrapper shared by every compaction trigger: the /compact
     command runs it as a queued unit of work, and the automatic
     token-threshold compaction calls it directly. On success the summary is
-    posted as a rich message followed by the token savings; a refusal
-    (CompactionError) is posted as-is and the conversation is left alone.
-    The announcing "Starting Compaction..." message is awaited just before
-    the summarizing call begins (compact_context's on_start hook).
+    posted as a rich message followed by the token savings, and the result
+    is returned; a refusal (CompactionError) is posted as-is, the
+    conversation is left alone, and None is returned. The announcing
+    "Starting Compaction..." message is awaited just before the
+    summarizing call begins (compact_context's on_start hook).
     """
     async def on_start() -> None:
         await ctx.messaging.send_message('Starting Compaction...')
@@ -322,8 +345,32 @@ async def run_compaction(ctx: AgentContext,
                                        on_start=on_start)
     except CompactionError as e:
         await ctx.messaging.send_message(str(e))
-        return
+        return None
     await ctx.messaging.send_message(result.summary, parse_mode='LLM')
     await ctx.messaging.send_message(
         f'Compaction complete: {result.tokens_before:,} tokens '
         f'-> {result.tokens_after:,} tokens')
+    return result
+
+
+async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
+    """The pre-request check run_llm's before_completion hook calls.
+
+    Compacts ctx.conversation once its raw token estimate outgrows the
+    user's threshold. True only when a compaction actually ran, so the
+    caller persists immediately and a restart cannot lose the checkpoint;
+    interactive runs announce through run_compaction (exactly like a
+    manual /compact), subagent runs are silent by construction. Refusals
+    return False because nothing changed.
+    """
+    if estimate_conversation_tokens(
+            ctx.conversation) <= ctx.settings.compact_auto_tokens:
+        return False
+    if isinstance(ctx, AgentContext):
+        return await run_compaction(ctx) is not None
+    try:
+        await compact_context(ctx)
+        return True
+    except CompactionError as e:
+        logger.warning('Automatic compaction was refused: %s', e)
+        return False

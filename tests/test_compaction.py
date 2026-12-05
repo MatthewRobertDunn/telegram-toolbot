@@ -3,17 +3,32 @@ import unittest
 import unittest.mock
 
 import compaction
+from agent_context import SubagentContext
+from conversation import Conversation
+from handlers.presenter import NullPresenter
 from messages import tool_call_ids
+from messaging import Messaging
 from mock_context import mock_ctx
 from tokens import TOKENS_PER_CHAR, token_count
 from transcript import message_to_text
+from user_settings import UserSettings, UserSettingsSerialized
 
 # compact_context builds a TelegramPresenter for the summary run, which reads
-# ctx.settings; every context here is an interactive main-loop context.
+# ctx.settings; every context here is an interactive main-loop context. The
+# summary run resolves its model through ctx.settings.compact_model.
 from types import SimpleNamespace
 SETTINGS = SimpleNamespace(
     show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
-    thinking_keep=False)
+    thinking_keep=False, compact_model='compact-m')
+
+# auto_compact_if_needed reads ctx.settings.compact_auto_tokens (the
+# threshold) and ctx.settings.compact_model (the summary run's model), so
+# these settings carry both. The threshold sits just under
+# _big_conversation()'s ~32k raw estimate so the hook fires on it.
+AUTO_SETTINGS = SimpleNamespace(
+    show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
+    thinking_keep=False, compact_auto_tokens=25_000,
+    compact_model='compact-m')
 
 
 def _text(tokens: int) -> str:
@@ -328,6 +343,133 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
         # ctx.generation_task.
         self.assertIs(seen['caller'], asyncio.current_task())
         self.assertEqual(result.summary, 'THE SUMMARY')
+
+
+def _sub_ctx(conversation: list, settings) -> SubagentContext:
+    """A silent subagent context over `conversation`.
+
+    mock_ctx builds the interactive parent the silent context's settings
+    are cloned from, exactly as new_subagent_context does in production.
+    """
+    parent = mock_ctx(settings=settings)
+    return parent.new_subagent_context(Conversation(list(conversation)))
+
+
+class TestAutoCompactIfNeeded(unittest.IsolatedAsyncioTestCase):
+    """auto_compact_if_needed: the threshold gate behind run_llm's
+    before_completion hook - True only when a compaction actually ran."""
+
+    async def test_below_threshold_runs_nothing(self):
+        # A small conversation under a small threshold, and a big one
+        # under the 600k default: neither may reach run_llm or the
+        # reporting wrapper.
+        async def fail_run_llm(ctx, **kwargs):
+            self.fail('run_llm must not run below the threshold')
+
+        async def fail_run_compaction(ctx, **kwargs):
+            self.fail('run_compaction must not run below the threshold')
+
+        small = [{'role': 'system', 'content': 'prompt'},
+                 {'role': 'user', 'content': 'hi'}]
+        for settings, conversation in (
+                (AUTO_SETTINGS, small),
+                (UserSettings(UserSettingsSerialized()), _big_conversation())):
+            with self.subTest(threshold=settings.compact_auto_tokens):
+                ctx = mock_ctx(conversation=conversation, settings=settings)
+                with unittest.mock.patch.object(compaction, 'run_llm',
+                                                fail_run_llm), \
+                        unittest.mock.patch.object(compaction,
+                                                   'run_compaction',
+                                                   fail_run_compaction):
+                    self.assertFalse(
+                        await compaction.auto_compact_if_needed(ctx))
+                self.assertEqual(ctx.conversation, conversation)
+
+    async def test_agent_context_dispatches_to_run_compaction(self):
+        ctx = mock_ctx(conversation=_big_conversation(),
+                       settings=AUTO_SETTINGS)
+        run = unittest.mock.AsyncMock(return_value=compaction.CompactionResult(
+            summary='s', tokens_before=9, tokens_after=1))
+        with unittest.mock.patch.object(compaction, 'run_compaction', run):
+            self.assertTrue(await compaction.auto_compact_if_needed(ctx))
+        run.assert_awaited_once_with(ctx)
+
+    async def test_agent_context_refusal_is_false(self):
+        ctx = mock_ctx(conversation=_big_conversation(),
+                       settings=AUTO_SETTINGS)
+        run = unittest.mock.AsyncMock(return_value=None)
+        with unittest.mock.patch.object(compaction, 'run_compaction', run):
+            self.assertFalse(await compaction.auto_compact_if_needed(ctx))
+        run.assert_awaited_once_with(ctx)
+
+    async def test_agent_context_announces_like_a_manual_compact(self):
+        # The one unit pin that an automatic compaction produces exactly
+        # a manual /compact's chat output (end-to-end reporting is
+        # otherwise covered by the integration tests).
+        ctx = mock_ctx(conversation=_big_conversation(),
+                       settings=AUTO_SETTINGS)
+        tokens_before = compaction.estimate_conversation_tokens(
+            ctx.conversation)
+
+        async def fake_run_llm(run_ctx, **kwargs):
+            return 'THE SUMMARY'
+
+        send = unittest.mock.AsyncMock(return_value=True)
+        with unittest.mock.patch.object(compaction, 'run_llm', fake_run_llm), \
+                unittest.mock.patch.object(Messaging, 'send_message', send):
+            self.assertTrue(await compaction.auto_compact_if_needed(ctx))
+
+        tokens_after = compaction.estimate_conversation_tokens(
+            ctx.conversation)
+        self.assertEqual(
+            [call.args[0] for call in send.await_args_list],
+            ['Starting Compaction...', 'THE SUMMARY',
+             f'Compaction complete: {tokens_before:,} tokens '
+             f'-> {tokens_after:,} tokens'])
+        self.assertLess(tokens_after, tokens_before)
+        self.assertIn('THE SUMMARY', ctx.conversation[1]['content'])
+
+    async def test_subagent_compaction_is_silent_and_on_the_compact_model(
+            self):
+        ctx = _sub_ctx(_big_conversation(), AUTO_SETTINGS)
+        seen: dict = {}
+
+        async def fake_run_llm(run_ctx, **kwargs):
+            seen['run_ctx'] = run_ctx
+            seen['presenter'] = kwargs.get('presenter')
+            seen['before_completion'] = kwargs.get('before_completion')
+            return 'THE SUMMARY'
+
+        with unittest.mock.patch.object(compaction, 'run_llm', fake_run_llm):
+            self.assertTrue(await compaction.auto_compact_if_needed(ctx))
+
+        # Asserted from the nested call's own arguments: silent presenter,
+        # no re-entrant hook, a messaging-less run context on the
+        # compaction model override.
+        self.assertIsInstance(seen['presenter'], NullPresenter)
+        self.assertIsNone(seen['before_completion'])
+        run_ctx = seen['run_ctx']
+        self.assertIsInstance(run_ctx, SubagentContext)
+        self.assertFalse(hasattr(run_ctx, 'messaging'))
+        self.assertEqual(run_ctx.model, ctx.settings.compact_model)
+        self.assertIn('THE SUMMARY', ctx.conversation[1]['content'])
+
+    async def test_subagent_refusal_is_false_and_keeps_the_history(self):
+        # Threshold 1 fires on any conversation; the tiny history is then
+        # refused by the size floor, which surfaces as a plain False -
+        # never an exception, and the conversation is untouched.
+        settings = SimpleNamespace(**vars(AUTO_SETTINGS))
+        settings.compact_auto_tokens = 1
+        conversation = [{'role': 'system', 'content': 'prompt'},
+                        {'role': 'user', 'content': 'hi'}]
+        ctx = _sub_ctx(conversation, settings)
+
+        async def fail_run_llm(ctx, **kwargs):
+            self.fail('a refused compaction must not reach run_llm')
+
+        with unittest.mock.patch.object(compaction, 'run_llm', fail_run_llm):
+            self.assertFalse(await compaction.auto_compact_if_needed(ctx))
+        self.assertEqual(ctx.conversation, conversation)
 
 
 if __name__ == '__main__':

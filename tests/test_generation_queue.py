@@ -16,6 +16,7 @@ from handlers import generation_queue as gq
 from persistence import conversation_store
 from messaging import Messaging, _split_at_linebreak
 from mock_context import mock_ctx
+from tokens import TOKENS_PER_CHAR
 
 
 def setUpModule():
@@ -518,6 +519,78 @@ def _create_ok_stream(**kwargs):
                 finish_reason=None)])
         return stream()
     return create(**kwargs)
+
+
+AUTO_SETTINGS = SimpleNamespace(
+    show_tool_output=False, model='m', temperature=1.0, top_p=0.95,
+    thinking_keep=False, compact_auto_tokens=25_000,
+    compact_model='compact-m')
+
+
+def _text(tokens: int) -> str:
+    """A string that token_count() estimates at exactly `tokens` tokens."""
+    return 'x' * int(tokens / TOKENS_PER_CHAR)
+
+
+def _big_conversation() -> list:
+    """Two exchanges totalling just over 30k estimated tokens."""
+    return [
+        {'role': 'system', 'content': 'system prompt'},
+        {'role': 'user', 'content': _text(8_000) + ' first question'},
+        {'role': 'assistant', 'content': _text(8_000) + ' first answer'},
+        {'role': 'user', 'content': _text(8_000) + ' second question'},
+        {'role': 'assistant', 'content': _text(8_000) + ' second answer'},
+    ]
+
+
+class TestAutoCompactBeforeCompletion(unittest.TestCase):
+    # The before_completion hook generate_response hands run_llm: above
+    # the threshold the conversation is compacted before the request is
+    # assembled, and the compacted checkpoint is what gets persisted.
+
+    def test_request_is_built_from_the_compacted_checkpoint(self):
+        from handlers import run_llm as run_llm_mod
+        bot = _Bot()
+        ctx = mock_ctx(user_id=5, bot=bot, conversation=_big_conversation(),
+                       settings=AUTO_SETTINGS)
+        calls: list = []
+        contents = ['THE SUMMARY', 'reply after compaction']
+
+        async def fake_create(**kwargs):
+            calls.append(kwargs)
+            content = contents.pop(0)
+
+            async def stream():
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=content, reasoning_content=None,
+                        tool_calls=None), finish_reason=None)])
+            return stream()
+
+        client = SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=fake_create)))
+        with mock.patch.object(run_llm_mod, 'client', client), \
+                mock.patch('persistence.conversation_store.'
+                           'save_conversation') as save:
+            asyncio.run(gq.generate_response(ctx, 'hello'))
+
+        # The first request is the summary run; the second is the
+        # completion, and it is built from the post-compaction
+        # checkpoint - the hook ran before the request was assembled.
+        self.assertEqual(len(calls), 2)
+        request = calls[1]['messages']
+        self.assertEqual([m['role'] for m in request], ['system', 'user'])
+        checkpoint = request[1]['content']
+        self.assertIn('<conversation-checkpoint>', checkpoint)
+        self.assertIn('THE SUMMARY', checkpoint)
+        self.assertNotIn('first question', checkpoint)
+        # The compacted conversation was persisted through the hook, and
+        # the run then completed normally on the compacted history.
+        save.assert_awaited_once_with(5, None, ctx.conversation)
+        self.assertIn('<conversation-checkpoint>',
+                      ctx.conversation.messages[1]['content'])
+        self.assertEqual(ctx.conversation.messages[-1]['content'],
+                         'reply after compaction')
 
 
 if __name__ == '__main__':
