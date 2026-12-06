@@ -127,8 +127,10 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                                                   **overrides)
                 captured = {}
 
-                async def fake_run_llm(*args, **kwargs):
-                    captured.update(kwargs)
+                async def fake_run_llm(run_ctx, *args, **kwargs):
+                    # The run's model lives on the context; new_subagent_context
+                    # resolves the precedence chain when the run starts.
+                    captured["model"] = run_ctx.model
                     return "ok"
 
                 with unittest.mock.patch.object(config, "SUBAGENT_MODEL",
@@ -158,8 +160,10 @@ class TestSubagentTools(unittest.IsolatedAsyncioTestCase):
                 ctx = self._context_with_settings(model="chat-model")
                 captured = {}
 
-                async def fake_run_llm(*args, **kwargs):
-                    captured.update(kwargs)
+                async def fake_run_llm(run_ctx, *args, **kwargs):
+                    # The run's model lives on the context; the per-call
+                    # override wins through new_subagent_context.
+                    captured["model"] = run_ctx.model
                     return "ok"
 
                 kwargs = {} if call_model is None else {"model": call_model}
