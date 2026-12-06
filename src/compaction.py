@@ -8,12 +8,21 @@ run_llm call with tools disabled and streamed to the user like any reply.
 The split is decided on the *rendered transcript* (transcript.py): the
 newest `keep_tokens` worth of transcript is kept verbatim (15000 by
 default), the rest is summarized, and no tool call is ever separated from
-its results across the boundary. Every size check here is transcript
+its results across the boundary. The transcript includes assistant
+reasoning in full (see transcript.py): it is the one place reasoning can
+be preserved, and deciding what of it matters is the summarizer's job.
+Every size check here is transcript
 tokens (token_count over message_to_text lines); the raw message estimates
 (tokens.estimate_conversation_tokens) are for the before/after report -
 and the auto-compact threshold check uses the raw estimate too,
 deliberately: a cheap whole-history count, no transcript rendering. Images
 are dropped everywhere and replaced by placeholder text.
+
+Because the transcript is rendered from exactly the messages the anchored
+estimate counted, a compaction that fires under `compact_auto_tokens`
+sends the summarizer a request bounded by that threshold - the threshold
+is the fit guarantee, so it must stay under the compact model's context
+window.
 
 The split and checkpoint logic is deliberately independent of command
 handling so compaction can also run automatically once the context grows
@@ -115,6 +124,7 @@ SUMMARY_RULES = """Rules:
 - Prefer short references over detailed restatement. It is fine to leave out information that can be recovered from the resources listed above.
 - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers.
 - Carry forward only user questions or requests that remain unanswered or require further action. Do not repeat ones that newer history has answered or resolved. Preserve exact wording when carrying one forward.
+- [Assistant reasoning] lines are the assistant's own thinking while working. Mine them for context the final answers omit - abandoned approaches, open questions, partial findings - and fold what still matters into Work State or Decisions. Do not narrate the thinking itself.
 - Do not mention the summary process or that the conversation was compacted."""
 
 SUMMARY_PROMPT = "\n\n".join([
@@ -185,7 +195,7 @@ def choose_boundary(entries: list[_Entry], *, keep_tokens: int,
 
 
 def split_for_compaction(
-        conversation: Conversation | list,
+        conversation: Conversation,
         keep_tokens: int = DEFAULT_KEEP_TOKENS) -> CompactionSplit | None:
     """Split a conversation into the part to summarize and the part to keep.
 
@@ -199,14 +209,16 @@ def split_for_compaction(
     return None if isinstance(split, str) else split
 
 
-def _split(conversation: Conversation | list,
+def _split(conversation: Conversation,
            keep_tokens: int) -> "CompactionSplit | str":
     """split_for_compaction, with the user-facing refusal message in
     place of None: a transcript below the floor is genuinely too small,
     while a custom keep budget can be refused because keeping that much
     would leave too little to summarize."""
+    # Render from the wire-format view: thinking shells and local
+    # metadata never reach the transcript (see transcript.py).
     entries = []
-    for message in conversation:
+    for message in conversation.to_openai():
         text = message_to_text(message)
         if text:
             entries.append(_Entry(message, text, token_count(text)))

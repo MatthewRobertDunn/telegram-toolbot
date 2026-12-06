@@ -27,9 +27,33 @@ class TestMessageToText(unittest.TestCase):
         self.assertEqual(text, '[User]: look at this\n[image omitted]')
         self.assertNotIn('base64', text)
 
+    def test_assistant_reasoning_is_rendered_in_full(self):
+        text = message_to_text({
+            'role': 'assistant', 'content': 'done',
+            'reasoning_content': 'thinking' * 1_000,
+        })
+        self.assertIn(f'[Assistant reasoning]: {"thinking" * 1_000}', text)
+        self.assertIn('[Assistant]: done', text)
+        # Reasoning precedes the answer.
+        self.assertLess(text.index('[Assistant reasoning]'),
+                        text.index('[Assistant]: done'))
+        # No truncation: deciding what matters is the summarizer's job.
+        self.assertGreater(len(text), 7_000)
+
+    def test_reasoning_only_assistant_turn_is_visible(self):
+        # An assistant turn that is nothing but reasoning used to render
+        # as empty and vanish from the transcript entirely.
+        text = message_to_text({
+            'role': 'assistant', 'content': '',
+            'reasoning_content': 'the plan was wrong, retrying',
+        })
+        self.assertEqual(
+            text, '[Assistant reasoning]: the plan was wrong, retrying')
+
     def test_assistant_tool_calls(self):
         text = message_to_text({
             'role': 'assistant', 'content': 'checking',
+            'reasoning_content': 'where is the file?',
             'tool_calls': [{
                 'id': 'call_1', 'type': 'function',
                 'function': {'name': 'read', 'arguments': '{"path": "a.txt"}'},
@@ -37,15 +61,15 @@ class TestMessageToText(unittest.TestCase):
         })
         self.assertEqual(
             text,
+            '[Assistant reasoning]: where is the file?\n'
             '[Assistant]: checking\n'
             '[Assistant tool call]: read({"path": "a.txt"})')
 
-    def test_tool_output_is_truncated(self):
-        text = message_to_text(
-            {'role': 'tool', 'content': 'y' * 5_000})
-        self.assertTrue(text.startswith('[Tool result]: '))
-        self.assertTrue(text.endswith('\n[truncated]'))
-        self.assertLess(len(text), 5_000)
+    def test_tool_output_is_rendered_in_full(self):
+        text = message_to_text({'role': 'tool', 'content': 'y' * 5_000})
+        self.assertEqual(text, '[Tool result]: ' + 'y' * 5_000)
+        # No truncation: deciding what matters is the summarizer's job.
+        self.assertGreater(len(text), 5_000)
 
     def test_thinking_blocks_are_left_out(self):
         conversation = Conversation()
