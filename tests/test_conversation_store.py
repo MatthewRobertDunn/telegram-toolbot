@@ -61,6 +61,33 @@ class ConversationStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             loaded.messages[-1]['custom']['telegram_message_ids'], [42])
 
+    async def test_usage_anchor_round_trip(self):
+        # The provider-reported anchor survives persistence so a restart
+        # does not throw away the measurement, and a payload saved by an
+        # older build (no 'usage' key) loads with no anchor.
+        conversation = Conversation([{'role': 'user', 'content': 'hello'}])
+        conversation.record_usage(4321, 1)
+        await save_conversation(5, None, conversation)
+        loaded = await load_conversation(5, None)
+        assert loaded is not None
+        self.assertEqual(loaded.usage_tokens, 4321)
+        self.assertEqual(loaded.usage_messages, 1)
+        self.assertEqual(loaded.token_estimate, 4321)
+
+        import json as json_module
+        async with create_conversation_store() as store:
+            db = await store._ready()
+            await db.execute(
+                'UPDATE conversations SET payload = ? '
+                'WHERE user_id = 5 AND thread_id IS NULL',
+                (json_module.dumps({'id': 'legacy', 'messages': [
+                    {'role': 'user', 'content': 'hello'}]}),))
+            await db.commit()
+        legacy = await load_conversation(5, None)
+        assert legacy is not None
+        self.assertIsNone(legacy.usage_tokens)
+        self.assertEqual(legacy.usage_messages, 0)
+
     async def test_load_missing_or_corrupt_returns_none(self):
         for label, user_id, thread_id, subagent_id in [
                 ('missing row', 999, None, None),

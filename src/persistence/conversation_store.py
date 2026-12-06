@@ -183,7 +183,9 @@ def _prune_inline_images(messages: list) -> list:
 def _serialize(conversation: Conversation) -> str:
     return json.dumps({'id': conversation.id,
                        'messages': _prune_inline_images(
-                           list(conversation.messages))})
+                           list(conversation.messages)),
+                       'usage': {'tokens': conversation.usage_tokens,
+                                 'messages': conversation.usage_messages}})
 
 
 def _deserialize(raw: str) -> Conversation | None:
@@ -193,9 +195,12 @@ def _deserialize(raw: str) -> Conversation | None:
         logger.warning('Could not parse conversation payload: %s', e)
         return None
     try:
+        usage = data.get('usage') or {}
         return Conversation(
             messages=_prune_inline_images(data.get('messages') or []),
-            id=data.get('id'))
+            id=data.get('id'),
+            usage_tokens=usage.get('tokens'),
+            usage_messages=usage.get('messages') or 0)
     except (ValueError, AttributeError, TypeError) as e:
         logger.warning('Could not rebuild conversation: %s', e)
         return None

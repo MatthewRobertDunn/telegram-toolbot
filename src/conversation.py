@@ -81,7 +81,9 @@ class Conversation:
     def __init__(self,
                  messages: Iterable[dict | ConversationMessage] | None = None,
                  id: str | None = None,
-                 max_images: int = MAX_IMAGES) -> None:
+                 max_images: int = MAX_IMAGES,
+                 usage_tokens: int | None = None,
+                 usage_messages: int = 0) -> None:
         if max_images < 1:
             # A cap of 0 cannot work: _prune_images runs before the
             # append, so the image being added would always survive and
@@ -92,6 +94,8 @@ class Conversation:
                          for message in (messages or [])]
         self.id = id or uuid.uuid4().hex
         self.max_images = max_images
+        self.usage_tokens = usage_tokens
+        self.usage_messages = usage_messages
 
     def set_messages(self,
                      messages: Iterable[dict | ConversationMessage]) -> None:
@@ -100,6 +104,7 @@ class Conversation:
         self.messages = [message if isinstance(message, ConversationMessage)
                          else ConversationMessage(message)
                          for message in messages]
+        self._invalidate_usage()
 
     def add(self, role: str, content, **fields) -> ConversationMessage:
         """Append a message and return it; extra kwargs become message keys."""
@@ -207,6 +212,8 @@ class Conversation:
             else:
                 message['content'][index] = {'type': 'text',
                                              'text': IMAGE_PLACEHOLDER}
+        if image_parts[:max(len(image_parts) - keep, 0)]:
+            self._invalidate_usage()
 
     def remove_tool_calls(self, message: dict) -> list:
         """Remove every message referencing the tool calls `message`
@@ -232,6 +239,7 @@ class Conversation:
         if removed:
             self.messages[:] = [message for message in self.messages
                                 if not any(message is old for old in removed)]
+            self._invalidate_usage()
         return removed
 
     def to_openai(self) -> list:
@@ -297,10 +305,50 @@ class Conversation:
         return bool(self.messages) and \
             self.messages[0].get('role') == 'system'
 
+    def record_usage(self, prompt_tokens: int | None,
+                     message_count: int) -> None:
+        """Anchor the token estimate on the provider's reported prompt
+        size for the request that covered the first `message_count`
+        messages (the count at request time, before this reply was
+        appended).
+
+        `prompt_tokens` None anchors on the local estimate of those
+        messages instead, so the same field always carries the best
+        available measurement and token_estimate keeps one code path.
+        The provider count typically includes the request's tool
+        definitions; that over-count survives deliberately (compaction
+        thresholds err high). Callers must pass the count that was
+        actually sent - appending the reply before recording would
+        hide it from every later delta.
+        """
+        message_count = max(0, min(int(message_count), len(self.messages)))
+        if prompt_tokens is None:
+            self.usage_tokens = estimate_conversation_tokens(
+                self.messages[:message_count])
+        else:
+            self.usage_tokens = int(prompt_tokens)
+        self.usage_messages = message_count
+
+    def _invalidate_usage(self) -> None:
+        """Drop the usage anchor: the measured prefix no longer matches
+        the history (messages were rewritten, removed, or replaced)."""
+        self.usage_tokens = None
+        self.usage_messages = 0
+
     @property
     def token_estimate(self) -> int:
-        """Whole-conversation estimate, images included; thinking blocks
-        excluded to match to_openai()."""
+        """Whole-conversation token count, images included, thinking
+        blocks excluded to match to_openai().
+
+        Anchored on provider-reported usage when available: the measured
+        prompt size plus the local estimate of only the messages appended
+        since (the anchor is dropped by every history rewrite, so a stale
+        measurement can never understate). Without an anchor this is the
+        plain estimate."""
+        if (self.usage_tokens is not None
+                and self.usage_messages <= len(self.messages)):
+            return self.usage_tokens + estimate_conversation_tokens(
+                self.messages[self.usage_messages:])
         return estimate_conversation_tokens(self.messages)
 
     def pop_trailing_tool_results(self) -> list:
@@ -310,6 +358,8 @@ class Conversation:
         removed = []
         while self.messages and self.messages[-1].get('role') == 'tool':
             removed.append(self.messages.pop())
+        if removed:
+            self._invalidate_usage()
         return removed
 
     def pop_trailing_thinking(self) -> list:
@@ -319,6 +369,8 @@ class Conversation:
         removed = []
         while self.messages and is_thinking(self.messages[-1]):
             removed.append(self.messages.pop())
+        if removed:
+            self._invalidate_usage()
         return removed
 
     def undo_last_exchange(self) -> list:

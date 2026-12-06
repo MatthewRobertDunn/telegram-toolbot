@@ -19,11 +19,14 @@ class ToolCall:
 class ConsumeStreamResult:
     """A model reply assembled from one streamed completion.
 
-    All fields are always present; None when empty.
+    All fields are always present; None when empty. `prompt_tokens`
+    carries the provider-reported input size from the stream's usage
+    chunk (None when the provider sent no usage).
     """
     content: str | None
     tool_calls: list[ToolCall] | None
     reasoning_content: str | None
+    prompt_tokens: int | None = None
 
 
 async def consume_stream(stream, streamer: DraftSink) -> ConsumeStreamResult:
@@ -42,8 +45,17 @@ async def consume_stream(stream, streamer: DraftSink) -> ConsumeStreamResult:
     # index (linear streams).
     current: dict | None = None
     anon = 0
+    # The provider-reported input size, from the stream's usage chunk.
+    # OpenAI-style streams put it on a trailing chunk with empty choices,
+    # so it must be read before the choices check skips that chunk.
+    prompt_tokens: int | None = None
 
     async for chunk in stream:
+        usage = getattr(chunk, 'usage', None)
+        if usage is not None:
+            reported = getattr(usage, 'prompt_tokens', None)
+            if reported is not None:
+                prompt_tokens = int(reported)
         choices = getattr(chunk, 'choices', None)
         if not choices:
             continue
@@ -108,4 +120,5 @@ async def consume_stream(stream, streamer: DraftSink) -> ConsumeStreamResult:
         content=''.join(content_parts).strip() or None,
         tool_calls=tool_calls or None,
         reasoning_content=''.join(reasoning_parts) or None,
+        prompt_tokens=prompt_tokens,
     )
