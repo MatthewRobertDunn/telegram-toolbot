@@ -242,7 +242,7 @@ async def compact_model_command(ctx: AgentContext):
     model = ctx.command_text
     if not model:
         await ctx.messaging.send_message(
-            f'Current compaction model is `{ctx.settings.compact_model}`\n'
+            f'Current compaction model is `{ctx.compact_model}`\n'
             f'{usage_line(ctx.command_name, COMPACT_MODEL_USAGE)}')
         return
 
@@ -255,7 +255,7 @@ async def compact_model_command(ctx: AgentContext):
 async def compact_model_reset_command(ctx: AgentContext):
     ctx.settings.compact_model = None
     await ctx.messaging.send_message(
-        f'Compaction model reset to default `{ctx.settings.compact_model}`.')
+        f'Compaction model reset to default `{ctx.compact_model}`.')
 
 @command('top_p', 'Set top_p sampling parameter', usage=TOP_P_USAGE)
 @settings
