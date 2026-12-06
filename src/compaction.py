@@ -369,7 +369,8 @@ async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
     # The subagent path is silent in the chat (its run context has no
     # messaging), so these log lines are its report - same shape as the
     # interactive one's announcements.
-    logger.info('Automatic compaction started for subagent %s on %s: %s tokens',
+    logger.info('Automatic compaction started for subagent %s, '
+                'compacting with %s: %s tokens',
                 ctx.id, ctx.compact_model,
                 f'{ctx.conversation.token_estimate:,}')
     try:
@@ -378,7 +379,8 @@ async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
         logger.warning('Automatic compaction was refused for subagent %s: %s',
                        ctx.id, e)
         return False
-    logger.info('Automatic compaction complete for subagent %s: '
-                '%s tokens -> %s tokens', ctx.id,
+    logger.info('Automatic compaction complete for subagent %s '
+                '(compacting with %s): %s tokens -> %s tokens',
+                ctx.id, ctx.compact_model,
                 f'{result.tokens_before:,}', f'{result.tokens_after:,}')
     return True
