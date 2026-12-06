@@ -307,19 +307,17 @@ class Conversation:
 
     def record_usage(self, prompt_tokens: int | None,
                      message_count: int) -> None:
-        """Anchor the token estimate on the provider's reported prompt
-        size for the request that covered the first `message_count`
-        messages (the count at request time, before this reply was
-        appended).
+        """Record the provider's reported prompt size for the request
+        that covered the first `message_count` messages (the count at
+        request time, before this reply was appended).
 
-        `prompt_tokens` None anchors on the local estimate of those
-        messages instead, so the same field always carries the best
-        available measurement and token_estimate keeps one code path.
-        The provider count typically includes the request's tool
-        definitions; that over-count survives deliberately (compaction
-        thresholds err high). Callers must pass the count that was
-        actually sent - appending the reply before recording would
-        hide it from every later delta.
+        `prompt_tokens` None records the local estimate of those
+        messages as the anchor, so token_estimate always reads one
+        anchored value. The provider count typically includes the
+        request's tool definitions; that over-count survives
+        deliberately (compaction thresholds err high). Callers must
+        pass the count that was actually sent - appending the reply
+        before recording would hide it from every later delta.
         """
         message_count = max(0, min(int(message_count), len(self.messages)))
         if prompt_tokens is None:

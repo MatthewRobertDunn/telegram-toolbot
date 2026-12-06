@@ -367,8 +367,13 @@ async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
     if isinstance(ctx, AgentContext):
         return await run_compaction(ctx) is not None
     try:
-        await compact_context(ctx)
-        return True
+        result = await compact_context(ctx)
     except CompactionError as e:
         logger.warning('Automatic compaction was refused: %s', e)
         return False
+    # The subagent path is silent in the chat (its run context has no
+    # messaging), so the log line is its report - same shape as the
+    # interactive one.
+    logger.info('Automatic compaction complete: %s tokens -> %s tokens',
+                f'{result.tokens_before:,}', f'{result.tokens_after:,}')
+    return True
