@@ -266,8 +266,8 @@ async def _run_compaction(
         await on_start()
 
     # The summary is a nested run on its own scratch conversation, so it
-    # gets a detached context on the compaction model (the settings
-    # property resolves the fallback; detached_context deep-copies, so the
+    # gets a detached context on the compaction model (ctx.compact_model
+    # resolves per context kind; detached_context deep-copies, so the
     # override never leaks into the user's settings).
     scratch = Conversation([
         {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
@@ -275,7 +275,7 @@ async def _run_compaction(
          'content': f'Conversation transcript:\n\n{split.older_text}'
                     f'\n\n{SUMMARY_PROMPT}'},
     ])
-    run_ctx = ctx.detached_context(scratch, model=ctx.settings.compact_model)
+    run_ctx = ctx.detached_context(scratch, model=ctx.compact_model)
     # The presenter follows the *clone's* kind - it is what the presenter
     # drives, and what pyright can narrow (the call above is statically a
     # SubagentContext even when ctx is an AgentContext). Interactive
@@ -369,7 +369,9 @@ async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
     # The subagent path is silent in the chat (its run context has no
     # messaging), so these log lines are its report - same shape as the
     # interactive one's announcements.
-    logger.info('Automatic compaction started for subagent %s', ctx.id)
+    logger.info('Automatic compaction started for subagent %s on %s: %s tokens',
+                ctx.id, ctx.compact_model,
+                f'{ctx.conversation.token_estimate:,}')
     try:
         result = await compact_context(ctx)
     except CompactionError as e:

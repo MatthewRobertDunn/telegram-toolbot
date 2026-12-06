@@ -121,10 +121,12 @@ class UserSettings:
         self._settings.compact_auto_tokens = value
 
     @property
-    def compact_model(self) -> str:
-        # Falls back to the user's current model (/model), like the
-        # subagent model's final fallback.
-        return self._settings.compact_model or self.model
+    def compact_model(self) -> str | None:
+        """The /compact_model setting, or None when the user never set
+        one. Deliberately raw - the fallback to a concrete model is the
+        context's call (see SubagentContext.compact_model), because
+        the right fallback differs per context kind."""
+        return self._settings.compact_model
 
     @compact_model.setter
     def compact_model(self, value: str | None):

@@ -379,21 +379,26 @@ class CompactSettingsCommandTest(unittest.IsolatedAsyncioTestCase):
         ctx.settings.compact_model = 'compact-model'
         with _isolated_stores():
             await command_handlers.compact_model_reset_command(ctx)
-        self.assertEqual(ctx.settings.compact_model, LLM_MODEL)
+        # The setting is cleared (raw None); the effective model falls
+        # back through ctx.compact_model.
+        self.assertIsNone(ctx.settings.compact_model)
+        self.assertEqual(ctx.compact_model, ctx.model)
         self.assertEqual(
             bot.sent,
-            [f'Compaction model reset to default `{LLM_MODEL}`.'])
+            [f'Compaction model reset to default `{ctx.model}`.'])
 
 
 class CompactSettingsTest(unittest.TestCase):
     """The compact_auto_tokens and compact_model settings themselves."""
 
-    def test_defaults_resolve_to_the_module_constant_and_model(self):
+    def test_defaults_resolve_to_the_module_constant_and_raw_model(self):
         settings = UserSettings.default()
         self.assertEqual(settings.compact_auto_tokens,
                          user_settings.DEFAULT_AUTO_COMPACT_TOKENS)
         self.assertEqual(settings.compact_auto_tokens, 600_000)
-        self.assertEqual(settings.compact_model, LLM_MODEL)
+        # The compact model setting is raw: None when unset, with the
+        # per-context fallback resolved by ctx.compact_model.
+        self.assertIsNone(settings.compact_model)
 
     def test_compact_auto_tokens_setter_validates(self):
         settings = UserSettings.default()
@@ -407,17 +412,18 @@ class CompactSettingsTest(unittest.TestCase):
         settings.compact_auto_tokens = None
         self.assertEqual(settings.compact_auto_tokens, 600_000)
 
-    def test_compact_model_setter_validates_and_falls_back(self):
+    def test_compact_model_setter_validates(self):
         settings = UserSettings.default()
         settings.model = 'main-model'
-        # No override: the user's current model stands in.
-        self.assertEqual(settings.compact_model, 'main-model')
+        # None until set; the fallback to a concrete model is the
+        # context's call (ctx.compact_model).
+        self.assertIsNone(settings.compact_model)
         with self.assertRaises(ValueError):
             settings.compact_model = '   '
         settings.compact_model = 'compact-model'
         self.assertEqual(settings.compact_model, 'compact-model')
         settings.compact_model = None
-        self.assertEqual(settings.compact_model, 'main-model')
+        self.assertIsNone(settings.compact_model)
 
     def test_compact_settings_survive_a_json_round_trip(self):
         settings = UserSettings.default()
