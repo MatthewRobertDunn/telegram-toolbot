@@ -43,7 +43,7 @@ from conversation import Conversation
 from handlers.presenter import NullPresenter, TelegramPresenter
 from handlers.run_llm import (NO_CONTENT_MESSAGE, NO_RESPONSE_MESSAGE,
                               run_llm)
-from messages import is_thinking, tool_call_ids
+from messages import tool_call_ids
 from tokens import token_count, estimate_conversation_tokens
 from transcript import message_to_text
 
@@ -195,7 +195,7 @@ def choose_boundary(entries: list[_Entry], *, keep_tokens: int,
 
 
 def split_for_compaction(
-        conversation: Conversation | list,
+        conversation: Conversation,
         keep_tokens: int = DEFAULT_KEEP_TOKENS) -> CompactionSplit | None:
     """Split a conversation into the part to summarize and the part to keep.
 
@@ -209,7 +209,7 @@ def split_for_compaction(
     return None if isinstance(split, str) else split
 
 
-def _split(conversation: Conversation | list,
+def _split(conversation: Conversation,
            keep_tokens: int) -> "CompactionSplit | str":
     """split_for_compaction, with the user-facing refusal message in
     place of None: a transcript below the floor is genuinely too small,
@@ -217,13 +217,8 @@ def _split(conversation: Conversation | list,
     would leave too little to summarize."""
     # Render from the wire-format view: thinking shells and local
     # metadata never reach the transcript (see transcript.py).
-    if isinstance(conversation, Conversation):
-        messages = conversation.to_openai()
-    else:
-        messages = [message for message in conversation
-                    if not is_thinking(message)]
     entries = []
-    for message in messages:
+    for message in conversation.to_openai():
         text = message_to_text(message)
         if text:
             entries.append(_Entry(message, text, token_count(text)))

@@ -36,15 +36,15 @@ def _text(tokens: int) -> str:
     return 'x' * int(tokens / TOKENS_PER_CHAR)
 
 
-def _big_conversation() -> list:
+def _big_conversation() -> Conversation:
     """Two exchanges totalling just over 30k estimated tokens."""
-    return [
+    return Conversation([
         {'role': 'system', 'content': 'system prompt'},
         {'role': 'user', 'content': _text(8_000) + ' first question'},
         {'role': 'assistant', 'content': _text(8_000) + ' first answer'},
         {'role': 'user', 'content': _text(8_000) + ' second question'},
         {'role': 'assistant', 'content': _text(8_000) + ' second answer'},
-    ]
+    ])
 
 
 def _user(marker: str, tokens: int) -> dict:
@@ -82,8 +82,8 @@ class _Case:
         self.refuse = refuse
 
     @property
-    def conversation(self) -> list:
-        return [message for message, _ in self.pairs]
+    def conversation(self) -> Conversation:
+        return Conversation([message for message, _ in self.pairs])
 
 
 CASES = [
@@ -193,11 +193,11 @@ class TestBoundaryRule(unittest.TestCase):
 class TestSplitForCompaction(unittest.TestCase):
 
     def test_small_conversation_is_not_split(self):
-        conversation = [
+        conversation = Conversation([
             {'role': 'system', 'content': 'prompt'},
             {'role': 'user', 'content': 'hi'},
             {'role': 'assistant', 'content': 'hello'},
-        ]
+        ])
         self.assertIsNone(compaction.split_for_compaction(conversation))
 
     def test_context_that_fits_in_keep_tokens_is_not_split(self):
@@ -206,7 +206,7 @@ class TestSplitForCompaction(unittest.TestCase):
 
     def test_nothing_to_transcribe_is_not_split(self):
         self.assertIsNone(compaction.split_for_compaction(
-            [{'role': 'system', 'content': 'x' * 100_000}]))
+            Conversation([{'role': 'system', 'content': 'x' * 100_000}])))
 
 
 class TestCompactContext(unittest.IsolatedAsyncioTestCase):
@@ -345,14 +345,14 @@ class TestCompactContext(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.summary, 'THE SUMMARY')
 
 
-def _sub_ctx(conversation: list, settings) -> SubagentContext:
+def _sub_ctx(conversation: Conversation, settings) -> SubagentContext:
     """A silent subagent context over `conversation`.
 
     mock_ctx builds the interactive parent the silent context's settings
     are cloned from, exactly as new_subagent_context does in production.
     """
     parent = mock_ctx(settings=settings)
-    return parent.new_subagent_context(Conversation(list(conversation)))
+    return parent.new_subagent_context(Conversation(conversation))
 
 
 class TestAutoCompactIfNeeded(unittest.IsolatedAsyncioTestCase):
@@ -463,7 +463,7 @@ class TestAutoCompactIfNeeded(unittest.IsolatedAsyncioTestCase):
         settings.compact_model = None
         parent = mock_ctx(settings=settings)
         ctx = parent.new_subagent_context(
-            Conversation(list(_big_conversation())), model='auto:smart')
+            Conversation(_big_conversation()), model='auto:smart')
         seen: dict = {}
 
         async def fake_run_llm(run_ctx, **kwargs):
@@ -482,8 +482,9 @@ class TestAutoCompactIfNeeded(unittest.IsolatedAsyncioTestCase):
         # never an exception, and the conversation is untouched.
         settings = SimpleNamespace(**vars(AUTO_SETTINGS))
         settings.compact_auto_tokens = 1
-        conversation = [{'role': 'system', 'content': 'prompt'},
-                        {'role': 'user', 'content': 'hi'}]
+        conversation = Conversation([
+            {'role': 'system', 'content': 'prompt'},
+            {'role': 'user', 'content': 'hi'}])
         ctx = _sub_ctx(conversation, settings)
 
         async def fail_run_llm(ctx, **kwargs):
