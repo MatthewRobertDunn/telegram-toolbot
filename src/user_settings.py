@@ -21,6 +21,12 @@ DEFAULT_SYSTEM_PROMPT: str = 'You are a helpful assistant running as a Telegram 
 # Fallback when the user never set one (matches the datetime tool's UTC).
 DEFAULT_TIMEZONE: str = 'UTC'
 # Tokens above which a conversation auto-compacts when unset.
+#
+# This threshold is also the fit guarantee for the summarizing call: when
+# it fires, the whole conversation (reasoning included) is at most this
+# many tokens, and the transcript the summarizer reads is rendered from
+# exactly those messages. Keep it under the compact model's context
+# window - the 600k default assumes a large one.
 DEFAULT_AUTO_COMPACT_TOKENS: int = 600_000
 
 @dataclass

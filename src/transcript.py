@@ -6,12 +6,23 @@ summarizing prompt's contract: tests pin it, and a rendered transcript is
 what the summarizing model actually reads. Changes here are deliberate,
 never incidental refactors.
 
+The renderer operates on the wire-format view - `Conversation.to_openai()`
+output - so what is display-only (thinking shells, local metadata) is
+decided in one place and never reaches the transcript.
+
 Rendering reads messages only through the messages accessors, so a plain
 dict and a ConversationMessage render identically.
+
+Assistant reasoning is rendered in full: it is where the model's
+exploration lives (hypotheses, failed approaches, findings that never
+reached the content), and compaction is the one point where it could be
+preserved - after it, reasoning is gone from the history entirely.
+Deciding what of it matters is the summarizing model's job, not the
+renderer's.
 """
 
-from messages import (has_image, is_thinking, iter_content_text, iter_parts,
-                      text_of, tool_calls_of)
+from messages import (has_image, iter_content_text, iter_parts, text_of,
+                       tool_calls_of)
 
 # Text left behind where an image was pruned or rendered to text.
 IMAGE_PLACEHOLDER = '[image omitted]'
@@ -22,13 +33,11 @@ TOOL_OUTPUT_MAX_CHARS = 1_250
 def message_to_text(message: dict) -> str:
     """One conversation message as a transcript line.
 
-    Empty for messages the transcript leaves out (e.g. system prompts and
-    kept thinking blocks - reasoning is ephemeral, the summary keeps
-    outcomes). Images become placeholder text and long tool outputs are
-    truncated.
+    Empty for system prompts (the summary prompt excludes setup the
+    assistant was given rather than told by the user). Images become
+    placeholder text and long tool outputs are truncated. Assistant
+    reasoning is rendered in full (see the module docstring).
     """
-    if is_thinking(message):
-        return ''
     role = message.get('role')
     if role == 'system':
         return ''
@@ -49,6 +58,9 @@ def message_to_text(message: dict) -> str:
         return '\n'.join(lines)
     if role == 'assistant':
         lines = []
+        reasoning = message.get('reasoning_content')
+        if reasoning:
+            lines.append(f'[Assistant reasoning]: {reasoning}')
         text = text_of(message)
         if text:
             lines.append(f'[Assistant]: {text}')
