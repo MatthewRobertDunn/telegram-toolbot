@@ -156,16 +156,11 @@ class SubagentContext:
 
     @property
     def compact_model(self) -> str:
-        """The model the summarizing call (compaction) runs on: an
-        explicit /compact_model setting, else this context's own
-        effective model.
+        """The model the summarizing call (compaction) runs on: the
+        /compact_model setting, else this context's own effective model.
 
-        The fallback must live here, not on the settings property: for a
-        subagent, settings.model is the parent's model frozen into the
-        settings copy at fork time, while the subagent's own model lives
-        in the model slot. AgentContext inherits this unchanged - its
-        `model` already resolves to the user's current model, so the
-        fallback lands where settings.compact_model's used to.
+        The fallback is here, not on the settings property, because a
+        subagent's settings copy carries the parent's model, not its own.
         """
         return self.settings.compact_model or self.model
 
