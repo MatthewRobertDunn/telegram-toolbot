@@ -154,6 +154,16 @@ class SubagentContext:
     def model(self, value: str) -> None:
         self._model = value
 
+    @property
+    def compact_model(self) -> str:
+        """The model the summarizing call (compaction) runs on: the
+        /compact_model setting, else this context's own effective model.
+
+        The fallback is here, not on the settings property, because a
+        subagent's settings copy carries the parent's model, not its own.
+        """
+        return self.settings.compact_model or self.model
+
     def detached_context(self,
                          conversation: "Conversation",
                          model: str | None = None) -> "SubagentContext":
