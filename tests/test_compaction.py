@@ -94,24 +94,24 @@ CASES = [
            (_user('m3', 8_000), 'm3'), (_assistant('m4', 8_000), 'm4')],
           17_000,
           older=['m1', 'm2'], recent=['m3', 'm4']),
-    # A tool result renders truncated (TOOL_OUTPUT_MAX_CHARS), so it is
-    # small in transcript terms - the raw budget fit starts the kept part
-    # right after the call, ON the result; the boundary moves past the
-    # whole batch so call and result stay together.
+    # The raw budget fit ends right after the call, ON the tool result;
+    # the boundary moves past the whole batch so call and result stay
+    # together.
     _Case('tool-call batch',
           [(_user('m1', 9_500), 'm1'),
            (_assistant('m2', 9_500, 'c1'), 'm2'),
            (_tool('m3', 9_000, 'c1'), 'm3'),
            (_user('m4', 9_500), 'm4'), (_assistant('m5', 9_500), 'm5')],
-          20_000,
+          30_000,
           older=['m1', 'm2', 'm3'], recent=['m4', 'm5']),
-    # The batch sits at the very end: pushing past it keeps nothing, and
-    # the whole exchange is summarized instead.
+    # The batch sits at the very end: the boundary lands on the result
+    # and pushing past it keeps nothing - the whole exchange is
+    # summarized instead.
     _Case('boundary pushed past the batch',
           [(_user('m1', 16_000), 'm1'),
            (_assistant('m2', 16_000, 'c1'), 'm2'),
            (_tool('m3', 16_000, 'c1'), 'm3')],
-          8_000,
+          20_000,
           older=['m1', 'm2', 'm3'], recent=[]),
     # One exchange cannot be split at all: it is summarized whole.
     _Case('single exchange',
@@ -125,7 +125,7 @@ CASES = [
            (_tool('m2', 15_000, 'c1'), 'm2'),
            (_assistant('m3', 15_000, 'c2'), 'm3'),
            (_tool('m4', 15_000, 'c2'), 'm4')],
-          17_000,
+          35_000,
           older=['m1', 'm2'], recent=['m3', 'm4']),
     # A keep budget close to the whole transcript would leave a sliver to
     # summarize: refused rather than paid for.

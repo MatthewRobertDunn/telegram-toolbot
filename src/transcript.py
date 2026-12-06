@@ -26,17 +26,13 @@ from messages import (has_image, iter_content_text, iter_parts, text_of,
 
 # Text left behind where an image was pruned or rendered to text.
 IMAGE_PLACEHOLDER = '[image omitted]'
-# Long tool outputs are cut to this many characters in the transcript.
-TOOL_OUTPUT_MAX_CHARS = 1_250
-
-
 def message_to_text(message: dict) -> str:
     """One conversation message as a transcript line.
 
     Empty for system prompts (the summary prompt excludes setup the
     assistant was given rather than told by the user). Images become
-    placeholder text and long tool outputs are truncated. Assistant
-    reasoning is rendered in full (see the module docstring).
+    placeholder text. Tool outputs and assistant reasoning are rendered
+    in full (see the module docstring).
     """
     role = message.get('role')
     if role == 'system':
@@ -72,11 +68,6 @@ def message_to_text(message: dict) -> str:
         return '\n'.join(lines)
     if role == 'tool':
         content = message.get('content') or ''
-        return f'[Tool result]: {_truncate_tool_output(content)}'
+        return f'[Tool result]: {content}'
     return ''
 
-
-def _truncate_tool_output(value: str) -> str:
-    if len(value) <= TOOL_OUTPUT_MAX_CHARS:
-        return value
-    return value[:TOOL_OUTPUT_MAX_CHARS] + '\n[truncated]'

@@ -65,12 +65,11 @@ class TestMessageToText(unittest.TestCase):
             '[Assistant]: checking\n'
             '[Assistant tool call]: read({"path": "a.txt"})')
 
-    def test_tool_output_is_truncated(self):
-        text = message_to_text(
-            {'role': 'tool', 'content': 'y' * 5_000})
-        self.assertTrue(text.startswith('[Tool result]: '))
-        self.assertTrue(text.endswith('\n[truncated]'))
-        self.assertLess(len(text), 5_000)
+    def test_tool_output_is_rendered_in_full(self):
+        text = message_to_text({'role': 'tool', 'content': 'y' * 5_000})
+        self.assertEqual(text, '[Tool result]: ' + 'y' * 5_000)
+        # No truncation: deciding what matters is the summarizer's job.
+        self.assertGreater(len(text), 5_000)
 
     def test_thinking_blocks_are_left_out(self):
         conversation = Conversation()
