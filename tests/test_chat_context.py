@@ -154,8 +154,8 @@ class TestSubagentContextIsolation(unittest.TestCase):
                   if not name.startswith('_')}
         self.assertEqual(
             public, {'user_id', 'id', 'description', 'message_thread_id',
-                     'user_data', 'model', 'compact_model',
-                     'conversation', 'settings', 'detached_context'})
+                     'user_data', 'model', 'conversation', 'settings',
+                     'detached_context'})
 
 
 class TestThreadKeyedStorage(unittest.IsolatedAsyncioTestCase):

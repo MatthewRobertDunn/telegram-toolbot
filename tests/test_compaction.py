@@ -22,7 +22,7 @@ SETTINGS = SimpleNamespace(
     thinking_keep=False, compact_model='compact-m')
 
 # auto_compact_if_needed reads ctx.settings.compact_auto_tokens (the
-# threshold) and ctx.compact_model (the summary run's model), so
+# threshold) and ctx.settings.compact_model (the summary run's model), so
 # these settings carry both. The threshold sits just under
 # _big_conversation()'s ~32k raw estimate so the hook fires on it.
 AUTO_SETTINGS = SimpleNamespace(
@@ -453,28 +453,6 @@ class TestAutoCompactIfNeeded(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(run_ctx, 'messaging'))
         self.assertEqual(run_ctx.model, ctx.settings.compact_model)
         self.assertIn('THE SUMMARY', ctx.conversation[1]['content'])
-
-    async def test_subagent_compacts_on_its_own_model(self):
-        # A subagent's settings copy carries the parent's model, but the
-        # subagent runs on its own override: without an explicit
-        # /compact_model the compaction must use the subagent's model,
-        # not the parent's model frozen into the settings copy.
-        settings = SimpleNamespace(**vars(AUTO_SETTINGS))
-        settings.compact_model = None
-        parent = mock_ctx(settings=settings)
-        ctx = parent.new_subagent_context(
-            Conversation(list(_big_conversation())), model='auto:smart')
-        seen: dict = {}
-
-        async def fake_run_llm(run_ctx, **kwargs):
-            seen['model'] = run_ctx.model
-            return 'THE SUMMARY'
-
-        with unittest.mock.patch.object(compaction, 'run_llm', fake_run_llm):
-            self.assertTrue(await compaction.auto_compact_if_needed(ctx))
-
-        self.assertEqual(seen['model'], 'auto:smart')
-        self.assertNotEqual(seen['model'], settings.model)
 
     async def test_subagent_refusal_is_false_and_keeps_the_history(self):
         # Threshold 1 fires on any conversation; the tiny history is then

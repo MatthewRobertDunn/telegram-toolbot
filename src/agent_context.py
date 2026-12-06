@@ -154,21 +154,6 @@ class SubagentContext:
     def model(self, value: str) -> None:
         self._model = value
 
-    @property
-    def compact_model(self) -> str:
-        """The model the summarizing call (compaction) runs on: an
-        explicit /compact_model setting, else this context's own
-        effective model.
-
-        The fallback must live here, not on the settings property: for a
-        subagent, settings.model is the parent's model frozen into the
-        settings copy at fork time, while the subagent's own model lives
-        in the model slot. AgentContext inherits this unchanged - its
-        `model` already resolves to the user's current model, so the
-        fallback lands where settings.compact_model's used to.
-        """
-        return self.settings.compact_model or self.model
-
     def detached_context(self,
                          conversation: "Conversation",
                          model: str | None = None) -> "SubagentContext":
