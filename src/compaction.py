@@ -355,21 +355,25 @@ async def run_compaction(
 async def auto_compact_if_needed(ctx: SubagentContext) -> bool:
     """The pre-request check run_llm's before_completion hook calls.
 
-    Compacts ctx.conversation once its raw token estimate outgrows the
-    user's threshold. True only when a compaction actually ran, so the
-    caller persists immediately and a restart cannot lose the checkpoint;
-    interactive runs announce through run_compaction (exactly like a
-    manual /compact), subagent runs are silent by construction. Refusals
-    return False because nothing changed.
+    Compacts ctx.conversation once its token count outgrows the user's
+    threshold. The count is the conversation's provider-anchored estimate
+    (token_estimate): real reported usage for the measured prefix plus
+    local estimates for the messages appended since, so the check sees
+    what the endpoint actually counted, not just what the char-rate
+    guess thinks.
     """
-    if estimate_conversation_tokens(
-            ctx.conversation) <= ctx.settings.compact_auto_tokens:
+    if ctx.conversation.token_estimate <= ctx.settings.compact_auto_tokens:
         return False
     if isinstance(ctx, AgentContext):
         return await run_compaction(ctx) is not None
     try:
-        await compact_context(ctx)
-        return True
+        result = await compact_context(ctx)
     except CompactionError as e:
         logger.warning('Automatic compaction was refused: %s', e)
         return False
+    # The subagent path is silent in the chat (its run context has no
+    # messaging), so the log line is its report - same shape as the
+    # interactive one.
+    logger.info('Automatic compaction complete: %s tokens -> %s tokens',
+                f'{result.tokens_before:,}', f'{result.tokens_after:,}')
+    return True

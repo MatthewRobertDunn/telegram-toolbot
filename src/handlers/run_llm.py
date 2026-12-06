@@ -332,6 +332,14 @@ async def run_llm(ctx: SubagentContext,
         if message is None:
             presenter.new_round()
             return NO_RESPONSE_MESSAGE
+        # Anchor the token estimate on the provider's reported prompt
+        # size for the request just answered: the count covers exactly
+        # the messages present now, before this reply is appended. Every
+        # later auto-compact check then measures real usage plus only
+        # the delta appended since. Must run before _dispatch_tool_calls
+        # (and the returns below) append anything.
+        ctx.conversation.record_usage(message.prompt_tokens,
+                                      len(ctx.conversation.messages))
 
         # The presenter decides whether thinking is user-facing (it is for
         # the main loop, not for compaction's summary or impersonation

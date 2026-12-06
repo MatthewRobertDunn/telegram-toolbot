@@ -17,7 +17,7 @@ from handlers import presenter as presenter_mod
 from handlers.presenter import TelegramPresenter
 from persistence.message_queue import MessageQueue
 from tool_registry import ToolSurface
-from conversation import Conversation
+from conversation import Conversation, estimate_message_tokens
 from messaging import Messaging
 from mock_context import mock_ctx
 
@@ -111,6 +111,27 @@ class TestRunLlmReplies(unittest.IsolatedAsyncioTestCase):
             result = await run_llm_mod.run_llm(run_ctx)
         self.assertEqual(result, 'reply')
         self.assertEqual(captured['model'], 'override-model')
+
+    async def test_provider_usage_is_recorded_on_the_conversation(self):
+        # The stream's usage chunk (empty choices, OpenAI-style trailing
+        # usage) anchors the conversation's token estimate: recorded
+        # before the reply is appended, so the measured count covers
+        # exactly the request-time prefix, and the estimate adds only
+        # the reply's local estimate on top.
+        chunks = [SimpleNamespace(usage=SimpleNamespace(prompt_tokens=4321),
+                                  choices=[], finish_reason=None),
+                  _chunk('plain reply')]
+        ctx = mock_ctx(settings=SETTINGS,
+                       conversation=[{'role': 'user', 'content': 'hi'}])
+        with unittest.mock.patch.object(
+                run_llm_mod, 'client', _fake_client({}, chunks)):
+            await run_llm_mod.run_llm(ctx)
+        self.assertEqual(ctx.conversation.usage_tokens, 4321)
+        self.assertEqual(ctx.conversation.usage_messages, 1)
+        # A plain reply is appended by the caller, not run_llm: the
+        # conversation is still exactly the measured prefix, and the
+        # anchored estimate is the anchor alone.
+        self.assertEqual(ctx.conversation.token_estimate, 4321)
 
 
 class TestRunLlmSessionHeader(unittest.IsolatedAsyncioTestCase):

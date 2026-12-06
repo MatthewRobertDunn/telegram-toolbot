@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from conversation import (Conversation, ConversationMessage,
                           ConversationMessageType, CUSTOM, IMAGE_PLACEHOLDER,
                           MAX_IMAGES, RegenerationAction,
+                          estimate_conversation_tokens,
                           estimate_message_tokens, is_thinking_message)
 
 
@@ -409,6 +410,85 @@ class TestThinkingMessages(unittest.TestCase):
         self.assertEqual(conversation.token_estimate,
                          estimate_message_tokens(
                              conversation.messages[0]))
+
+    def test_token_estimate_without_usage_is_the_plain_estimate(self):
+        conversation = Conversation()
+        conversation.add_user('x' * 400)
+        self.assertEqual(conversation.token_estimate,
+                         estimate_conversation_tokens(conversation.messages))
+
+    def test_usage_anchors_token_estimate(self):
+        # The provider's count covers the messages present at request
+        # time; token_estimate adds only the local estimate of what was
+        # appended since.
+        conversation = Conversation()
+        conversation.add_user('x' * 400)
+        conversation.record_usage(5000, len(conversation.messages))
+        self.assertEqual(conversation.token_estimate, 5000)
+        conversation.add_assistant('y' * 400)
+        self.assertEqual(
+            conversation.token_estimate,
+            5000 + estimate_message_tokens(conversation.messages[1]))
+
+    def test_record_usage_without_reported_tokens_still_anchors(self):
+        # No provider usage: the anchor is the local estimate of the
+        # recorded prefix, so token_estimate keeps one code path and
+        # later appends still measure only the delta.
+        conversation = Conversation()
+        conversation.add_user('x' * 400)
+        conversation.record_usage(None, len(conversation.messages))
+        self.assertEqual(conversation.usage_tokens,
+                         estimate_message_tokens(conversation.messages[0]))
+        self.assertEqual(conversation.token_estimate,
+                         estimate_conversation_tokens(conversation.messages))
+
+    def test_history_rewrites_invalidate_the_usage_anchor(self):
+        conversation = Conversation()
+        conversation.add_user('x' * 400)
+        conversation.record_usage(5000, 1)
+        # set_messages (compaction) rewrites history the measured prefix
+        # no longer matches.
+        conversation.set_messages([{'role': 'user', 'content': 'fresh'}])
+        self.assertIsNone(conversation.usage_tokens)
+        self.assertEqual(conversation.token_estimate,
+                         estimate_conversation_tokens(conversation.messages))
+
+        # A tool-call exchange removed as a unit (/undo, /regenerate).
+        conversation.record_usage(5000, len(conversation.messages))
+        conversation.add_assistant('')
+        conversation.messages[-1]['tool_calls'] = [
+            {'id': 'call_1', 'type': 'function',
+             'function': {'name': 't', 'arguments': '{}'}}]
+        conversation.add_tool('done', 'call_1')
+        conversation.remove_tool_calls(conversation.messages[-1])
+        self.assertIsNone(conversation.usage_tokens)
+
+        # Trailing orphan results popped by prepare_regeneration.
+        conversation.record_usage(5000, len(conversation.messages))
+        conversation.add_tool('dangling', 'call_2')
+        conversation.pop_trailing_tool_results()
+        self.assertIsNone(conversation.usage_tokens)
+
+        # Trailing orphan thinking popped the same way.
+        conversation.record_usage(5000, len(conversation.messages))
+        conversation.add_thinking(telegram_message_ids=[1])
+        conversation.pop_trailing_thinking()
+        self.assertIsNone(conversation.usage_tokens)
+
+    def test_usage_anchor_past_the_history_is_ignored(self):
+        # A shrunken history (or corrupt record) must fall back to the
+        # plain estimate, never a negative delta.
+        conversation = Conversation([{'role': 'user', 'content': 'hi'}])
+        conversation.usage_tokens = 5000
+        conversation.usage_messages = 9
+        self.assertEqual(conversation.token_estimate,
+                         estimate_conversation_tokens(conversation.messages))
+
+    def test_record_usage_clamps_to_history(self):
+        conversation = Conversation([{'role': 'user', 'content': 'hi'}])
+        conversation.record_usage(5000, 99)
+        self.assertEqual(conversation.usage_messages, 1)
+        self.assertEqual(conversation.token_estimate, 5000)
 
     def test_undo_removes_thinking_with_the_exchange(self):
         conversation = Conversation()
